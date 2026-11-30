@@ -386,6 +386,30 @@ def test_reopen_confirms_before_discarding_unsaved_edits(
     assert editor.encoding == "euc_jp"
 
 
+def test_the_reopen_confirmation_is_titled_after_the_reopen_menu(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """確認ダイアログの**題**が「開き直し」であること（「再読み込み」ではない）。
+
+    題は ``chosen`` で選び分けているだけで、**どちらに固定しても 2316 件が
+    緑のまま通り抜けた**（89 回目）。対になるテストは
+    ``test_reload_menu.py`` の
+    ``test_the_reload_confirmation_is_titled_after_the_reload_menu``——
+    あちらは「ただの再読み込み」側。こちらは文字コードを選んだ側なので、
+    題は「開き直し」、本文も選んだ文字コードに触れる。
+    """
+    path = write_bytes(tmp_path, "ambiguous.txt", AMBIGUOUS_BYTES)
+    editor = window.open_path(path)
+    edit_text(editor, "まだ保存していない編集\n")
+
+    mock_choice(monkeypatch, "cp932")
+    captured = mock_message_box(monkeypatch, QMessageBox.StandardButton.No)
+    assert window.reopen_editor_with_encoding(editor) is False
+
+    assert [title for title, _ in captured] == ["開き直し"]
+    assert "で開き直すと" in captured[0][1]
+
+
 def test_reopen_proceeds_when_the_discard_is_confirmed(
     window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
+from PySide6.QtWidgets import QFileDialog
+
 from editor_app.editor import EditorWidget
+
+
+def edit_text(editor, text: str) -> None:
+    """本文を書き換えて「未保存」状態にする（`test_save_file.py` と同じ）。"""
+    editor.selectAll()
+    editor.insertPlainText(text)
+
+
+def mock_save_dialog(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """「名前を付けて保存」ダイアログをモックする（`test_save_file.py` と同じ）。"""
+    monkeypatch.setattr(QFileDialog, "exec", lambda self: QFileDialog.DialogCode.Accepted)
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda self: [str(path)])
 
 
 def test_starts_with_one_empty_tab(window):
@@ -42,6 +60,34 @@ def test_untitled_number_is_reused_after_close(window):
 
     created = window.new_file()
     assert created.display_name == "無題-2"
+
+
+def test_untitled_number_is_reused_after_the_tab_is_saved(
+    window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存して名前が付いたタブは、無題番号を押さえたままにしない。
+
+    無題タブに割り当てた仮の名前（``untitled_name``）は、**保存して
+    ファイル名が付いたあとも中に残り続ける**（タブに出る名前が
+    ``display_name`` 側へ切り替わるだけ）。そのため
+    ``_next_untitled_name()`` が「使用中の番号」を数えるときに
+    ``editor.is_untitled`` を見ていないと、**もうどこにも見えていない
+    昔の番号まで使用中に数えてしまう**。「小さい番号から詰めて再利用する」
+    という約束（:func:`test_untitled_number_is_reused_after_close` と対）が
+    保存のたびに 1 つずつ崩れ、新規タブの番号が無駄に増えていく。
+    """
+    editor = window.current_editor()  # 無題-1
+    edit_text(editor, "本文\n")
+    mock_save_dialog(monkeypatch, tmp_path / "メモ.txt")
+
+    assert window.save_editor_as(editor) is True
+    assert editor.display_name == "メモ.txt"
+    # 仮の名前は中に残っている（この穴の素）。
+    assert editor.untitled_name == "無題-1"
+
+    created = window.new_file()
+    assert created.display_name == "無題-1"
+    assert [e.display_name for e in window.editors()] == ["メモ.txt", "無題-1"]
 
 
 def test_new_file_action_shortcut_is_ctrl_n(window):

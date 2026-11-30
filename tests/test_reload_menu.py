@@ -248,6 +248,39 @@ def test_reload_asks_before_discarding_unsaved_changes(
     assert editor.toPlainText() == "外部で書き換わった内容\n"
 
 
+def test_the_reload_confirmation_is_titled_after_the_reload_menu(
+    window: MainWindow, sample: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """確認ダイアログの**題**が「再読み込み」であること（「開き直し」ではない）。
+
+    「文字コードを指定して開き直す」と「再読み込み」は 1 本の道
+    (``_reopen_editor_from_disk``) を通り、**題だけを ``chosen`` で選び分けて
+    いる**。本文はどちらの入口でも縛ってあったが、**題はどちらも 1 件も
+    縛られていなかった**——89 回目に ``"開き直し" if chosen else "再読み込み"``
+    の cond を True/False に固定して確かめたところ、**どちらに固定しても
+    2316 件すべてが緑のまま**通り抜けた。
+
+    題が食い違うと、「開き直し」と訊かれながら本文は「ディスクの内容で
+    読み直すと…」と説明する形になる。**未保存の編集を捨てる確認**——
+    押し間違えたら取り返せない側——で、どの操作の確認なのかが分からなく
+    なるので、題も本文と一緒に縛っておく。
+
+    対になるテストは ``test_encoding_ambiguity.py`` の
+    ``test_the_reopen_confirmation_is_titled_after_the_reopen_menu``。
+    """
+    editor = window.open_path(sample)
+    editor.setPlainText("編集中の内容\n")
+    editor.set_modified(True)
+    _forbid_choice(monkeypatch)
+    captured = _capture_messages(monkeypatch)  # 「いいえ」を返す
+
+    sample.write_text("外部で書き換わった内容\n", encoding="utf-8")
+    assert window.reload_file_from_disk() is False
+
+    assert [title for title, _ in captured] == ["再読み込み"]
+    assert "ディスクの内容で読み直すと" in captured[0][1]
+
+
 def test_declining_the_reload_changes_nothing_at_all(
     window: MainWindow, sample: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

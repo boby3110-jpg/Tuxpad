@@ -62,6 +62,58 @@ def test_find_unencodable_stops_at_the_limit() -> None:
     assert truncated is True
 
 
+def test_a_run_of_unencodable_characters_comes_back_as_one_spot() -> None:
+    """抜粋は 1 文字とは限らない（1 バイトの文字コードは続いた分をまとめる）。
+
+    cp932・euc_jp・ISO-2022-JP は保存できない文字を**1 つずつ**知らせて
+    くるが、**1 バイトの文字コード**では ``str.encode()`` が**続いた分を
+    まとめて 1 件**にする。そういう文字コードは
+    「日本語でも UTF-8 でもないファイル」に charset-normalizer が付ける
+    （実測: cp1252 で書いたフランス語のファイルは ``cp1250`` と判定され、
+    機能 8 はそれを保ったまま保存する）ので、実際に通る道である。
+    """
+    spots, truncated = fileio.find_unencodable("x♡♡y", "cp1250")
+
+    assert [char for _position, char in spots] == ["♡♡"]
+    assert truncated is False
+
+
+def test_describe_char_leaves_a_run_of_characters_alone() -> None:
+    """2 文字以上の抜粋を渡されても、そのまま返す（例外にしない）。
+
+    ``unicodedata.category()`` は 1 文字しか受け取らないので、長さを見ずに
+    渡すと ``TypeError`` になる。落ちる場所が**「保存できません」の案内を
+    組み立てている最中**なので、利用者は何を直せば保存できるのか分からない
+    まま、未保存の編集内容を抱えることになる。
+    """
+    assert fileio.describe_char("♡♡") == "♡♡"
+    # 1 文字のときは今までどおり（目に見えない文字には呼び名が付く）。
+    assert fileio.describe_char("♡") == "♡"
+    assert "U+3000" in fileio.describe_char("\u3000")
+
+
+def test_save_lists_a_run_of_unencodable_characters(
+    window: MainWindow, tmp_path: Path, captured_message
+) -> None:
+    """続いた 2 文字も、まとめて 1 件として案内に出る（落ちない）。
+
+    文字コードの判定は charset-normalizer の版で変わりうるので、
+    ここでは 1 バイトの文字コードを明示的に持たせて経路だけを見る。
+    """
+    path = tmp_path / "西欧.txt"
+    fileio.write_text_file(path, "Cafe creme\n", "cp1250", "\n")
+    editor = window.open_path(path)
+    editor.encoding = "cp1250"
+    edit_text(editor, "line1\nline2 ♡♡\n")
+
+    assert window.save_editor(editor) is False
+
+    title, text = captured_message[0]
+    assert title == "保存できません"
+    assert "該当する文字が 1 個あります" in text
+    assert "2 行目: 「♡♡」" in text
+
+
 def test_find_unencodable_returns_nothing_for_a_clean_text() -> None:
     assert fileio.find_unencodable("普通の日本語です\n", "cp932") == ([], False)
 
@@ -290,3 +342,103 @@ def test_message_falls_back_to_the_raw_reason_without_spots(
     assert title == "保存できません"
     assert "理由だけの例外です。" in text
     assert "該当する文字が" not in text
+
+
+def test_the_ellipsis_appears_when_there_are_more_than_listed_but_no_cutoff(
+    window: MainWindow, tmp_path: Path, captured_message
+) -> None:
+    """**打ち切っていなくても**、並べた数より多ければ「…」で続きを示すこと。
+
+    「…」は 2 つの理由の**どちらか**で出る:
+
+    1. 見つけた件数が、並べる上限（``MAX_LISTED_UNENCODABLE_SPOTS`` = 5）
+       より多い
+    2. 探す方を打ち切った（``exc.truncated``）
+
+    既にある :func:`test_many_unencodable_characters_are_summarised` は
+    39 件のファイルなので**2 つとも成り立つ**場面しか見ていない。そこで
+    ここでは **7 件**（並べる上限より多いが、探す上限
+    ``MAX_UNENCODABLE_SPOTS`` = 20 には届かない＝打ち切っていない）で、
+    理由 1 だけで「…」が出ることを縛る。
+
+    これが無いと「件数が多いときだけ…」の判断が消えても気づけない——
+    利用者には**並べた 5 件で全部**に見え、残り 2 件を直さずに保存を
+    繰り返すことになる（見出しの件数は言っているが、一覧の見かけと
+    食い違う）。
+    """
+    path = make_sjis_file(tmp_path / "七件.txt", "本文\n")
+    editor = window.open_path(path)
+    edit_text(editor, "".join(f"{i}行目♡\n" for i in range(1, 8)))
+
+    assert window.save_editor(editor) is False
+
+    _title, text = captured_message[0]
+    # 打ち切っていない（「個以上」ではなく「個」）。
+    assert "該当する文字が 7 個あります" in text
+    assert "個以上" not in text
+    assert text.count(" 行目: ") == 5
+    assert "　　…" in text
+
+
+def test_no_ellipsis_when_every_spot_is_listed(
+    window: MainWindow, tmp_path: Path, captured_message
+) -> None:
+    """並べた一覧で**全部**なら、「…」を出さないこと。
+
+    出しっぱなしにすると、全部直したのに「まだ先にもある」と読めてしまい、
+    利用者は在りもしない 6 件目を探すことになる。「…」の**無い**ことを
+    縛るテストはこれが 1 件目（87 回目の申し送り）。
+    """
+    path = make_sjis_file(tmp_path / "三件.txt", "本文\n")
+    editor = window.open_path(path)
+    edit_text(editor, "".join(f"{i}行目♡\n" for i in range(1, 4)))
+
+    assert window.save_editor(editor) is False
+
+    _title, text = captured_message[0]
+    assert "該当する文字が 3 個あります" in text
+    assert text.count(" 行目: ") == 3
+    assert "　　…" not in text
+
+
+def test_the_ellipsis_appears_when_the_unencodable_scan_was_cut_off(
+    window: MainWindow, tmp_path: Path, captured_message, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**探す方を打ち切った**ときも「…」を出すこと（``exc.truncated`` の番）。
+
+    :func:`test_the_ellipsis_appears_when_there_are_more_than_listed_but_no_cutoff`
+    の理由 2 の側。
+
+    **いまの定数の組み合わせでは、この道は実際には通らない。** 探す上限
+    (``MAX_UNENCODABLE_SPOTS`` = 20) が並べる上限
+    (``MAX_LISTED_UNENCODABLE_SPOTS`` = 5) より大きいので、打ち切るほど
+    見つかったときは必ず ``20 個 > 5 個`` で理由 1 の側が先に成り立つ。
+    つまり ``or exc.truncated`` は**いまは効いていない**。
+
+    それでも縛っておくのは、**並べる上限を探す上限まで上げたときに静かに
+    壊れる**ところだから（そのとき打ち切ったことを伝えるのは
+    ``truncated`` だけになる）。保存できない文字を全部直したつもりで
+    保存を繰り返すことになるので、安全側に倒して縛っておく。
+
+    実際には通らない道なので、``find_unencodable`` の結果を差し替えて
+    「3 件だけ見つけて、そこで打ち切った」状態を作って測る。
+    """
+    path = make_sjis_file(tmp_path / "打ち切り.txt", "本文\n")
+    editor = window.open_path(path)
+    edit_text(editor, "1行目♡\n2行目♡\n3行目♡\n")
+
+    monkeypatch.setattr(
+        "editor_app.fileio.find_unencodable",
+        lambda text, encoding, limit=fileio.MAX_UNENCODABLE_SPOTS: (
+            [(3, "♡"), (9, "♡"), (15, "♡")],
+            True,
+        ),
+    )
+
+    assert window.save_editor(editor) is False
+
+    _title, text = captured_message[0]
+    # 並べた 3 件で spots は尽きている（理由 1 は成り立たない）。
+    assert "該当する文字が 3 個以上あります" in text
+    assert text.count(" 行目: ") == 3
+    assert "　　…" in text

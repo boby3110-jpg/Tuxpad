@@ -46,7 +46,13 @@ from .settings import (
     save_beep_on_no_match,
     save_search_input_lines,
 )
-from .textsearch import LineNumbers, find_matches, fold_case, line_snippet
+from .textsearch import (
+    LineNumbers,
+    find_matches,
+    fold_case,
+    line_snippet,
+    utf16_length,
+)
 
 #: 本文が編集されてから検索し直すまでの待ち時間 (ms)。連続入力の途中で
 #: 何度も全タブを走査しないよう、最後の入力からこれだけ待ってまとめて行う。
@@ -102,6 +108,30 @@ def _selection_matches(cursor: QTextCursor, expected: str) -> bool:
     """
     selected = cursor.selectedText().replace("\u2029", "\n")
     return fold_case(selected) == fold_case(expected)
+
+
+def _next_match_index(
+    matches: list[SearchMatch], editor_index: int, position: int
+) -> int | None:
+    """``editor_index`` 番目のタブの ``position`` より後ろで、最初のマッチの番号。
+
+    「置換」で 1 件置換したあと、次に指す 1 件を選ぶのに使う（引き継ぎ
+    ⑲ の 1）。``position`` には **置換後の文字列の終わり**（Qt の位置）を
+    渡す。置換した文字列の長さが変わっても、検索し直した結果の中で
+    探すので、同じタブの後ろのマッチの位置はずれない。置換後の文字列に
+    検索語が含まれていても、その中は飛ばす。
+
+    同じタブに無ければ後ろのタブの最初のマッチ、どこにも無ければ先頭へ
+    回る（Enter の回り方と同じ）。マッチが無ければ None。
+    ``matches`` はタブ順・位置順に並んでいること（:meth:`search_all_tabs`
+    の結果のとおり）。
+    """
+    for index, match in enumerate(matches):
+        if match.editor_index > editor_index or (
+            match.editor_index == editor_index and match.position >= position
+        ):
+            return index
+    return 0 if matches else None
 
 
 class SearchReplaceMixin:
@@ -451,7 +481,16 @@ class SearchReplaceMixin:
             self._run_search(self.search_panel.query())
 
     def _replace_current_match(self) -> None:
-        """検索パネルで現在選択されている 1 件だけを置換する。
+        """検索パネルで現在指している 1 件だけを置換し、次の 1 件へ移る。
+
+        「置換して次へ」の動き（引き継ぎ ⑲ の 1）:
+
+        - まだどれも指していない（Enter で選ばずにいきなり「置換」を
+          押した）ときは、**置換せずに 1 件目へ移って見せるだけ**にする。
+          もう一度押したら置換する。見えていない所を書き換えないため。
+        - 置換したら、検索し直した結果の中で **置換した所より後ろの最初の
+          マッチ**を指し、表示もそこへ移す（同じタブに無ければ次のタブ、
+          最後まで無ければ先頭へ回る）。:func:`_next_match_index` を参照。
 
         検索してから本文が変わっていた場合（``_apply_replacement`` が
         False を返した場合）は、何も置換せずに検索し直してその旨を伝える。
@@ -465,12 +504,14 @@ class SearchReplaceMixin:
             # 置換したのかどうかも分からない。
             self._notify_no_match(self.search_panel.query())
             return
+        if not self.search_panel.has_current_match():
+            self._show_first_match_before_replacing(match)
+            return
         query = self.search_panel.query()
+        replacement = self.search_panel.replace_text()
         self._suspend_search_refresh = True
         try:
-            replaced = self._apply_replacement(
-                match, self.search_panel.replace_text(), expected=query
-            )
+            replaced = self._apply_replacement(match, replacement, expected=query)
         finally:
             self._suspend_search_refresh = False
         # 置換すると内容が変わるので検索し直す（残りマッチの位置もずれるため）。
@@ -478,6 +519,49 @@ class SearchReplaceMixin:
         self._run_search(query)
         if not replaced:
             self.search_panel.show_stale_notice()
+            return
+        next_index = _next_match_index(
+            self.search_panel.matches(),
+            match.editor_index,
+            match.position + utf16_length(replacement),
+        )
+        if next_index is not None:
+            self.search_panel.select_match(next_index)
+
+    def _show_first_match_before_replacing(self, first: SearchMatch) -> None:
+        """「置換」をいきなり押された。置換せずに 1 件目へ移って見せる（⑲ の 1）。
+
+        結果が古い（検索してから本文が変わり、まだ検索し直していない）と
+        1 件目は本文の別の所を指しているので、そのときは検索し直してから
+        見せる。見せる所が違っていると、次の「置換」で何が書き換わるのかを
+        取り違えるため。
+        """
+        if not self._match_is_current(first):
+            self._search_refresh_timer.stop()
+            self._run_search(self.search_panel.query())
+        self.search_panel.select_match(0)
+
+    def _match_is_current(self, match: SearchMatch) -> bool:
+        """``match`` の位置に、今も検索語があるか（:meth:`_apply_replacement` と同じ照合）。"""
+        cursor = self._cursor_for_match(match)
+        return cursor is not None and _selection_matches(cursor, self.search_panel.query())
+
+    def _cursor_for_match(self, match: SearchMatch) -> QTextCursor | None:
+        """``match`` の範囲を選択したカーソル（本文には当てない複製）。
+
+        ``match`` が今のタブの並びに無い番号を指していたら None。**負の番号も
+        弾くこと**（Python の添字では「後ろから数えて何番目」になり、例外に
+        ならないまま最後のタブの本文を書き換えてしまう）。
+        """
+        editors = self.editors()
+        if not (0 <= match.editor_index < len(editors)):
+            return None
+        cursor = editors[match.editor_index].textCursor()
+        cursor.setPosition(match.position)
+        cursor.setPosition(
+            match.position + match.length, QTextCursor.MoveMode.KeepAnchor
+        )
+        return cursor
 
     def _make_replace_progress(self, total: int) -> ProgressReporter | None:
         """全置換の進み具合を見せる窓を作る（少量なら None ＝出さない）。
@@ -599,15 +683,9 @@ class SearchReplaceMixin:
 
         置換したら True、位置がずれていて置換しなかったら False。
         """
-        editors = self.editors()
-        if not (0 <= match.editor_index < len(editors)):
+        cursor = self._cursor_for_match(match)
+        if cursor is None:
             return False
-        editor = editors[match.editor_index]
-        cursor = editor.textCursor()
-        cursor.setPosition(match.position)
-        cursor.setPosition(
-            match.position + match.length, QTextCursor.MoveMode.KeepAnchor
-        )
         if expected is not None and not _selection_matches(cursor, expected):
             return False
         cursor.insertText(replacement)

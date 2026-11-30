@@ -260,6 +260,29 @@ def test_comma_in_search_input_lines_does_not_crash(broken_settings) -> None:
     assert load_search_input_lines() == DEFAULT_SEARCH_INPUT_LINES
 
 
+def test_comma_in_wheel_scroll_lines_does_not_crash(broken_settings) -> None:
+    """ホイールの行数も、カンマが入っていたら既定値へ落ちること。
+
+    カンマが入った値で ``QSettings`` が返すのは**文字列ではなく一覧**
+    (``["3", "5"]``) なので、``int()`` が投げるのは ``ValueError`` ではなく
+    **``TypeError``** になる。折り返し桁数・検索欄の行数・文字の大きさには
+    このカンマのテストがあるのに、**ホイールの行数だけ抜けていた**
+    （2026-11-08（92 回目）に変異 ``set-wheel-lines-drops-typeerror`` が
+    全 2331 件を緑のまま通り抜けた）。``wheel_scroll_lines=abc`` を見ている
+    ``test_non_numeric_wheel_scroll_lines_falls_back_to_default`` では
+    ``ValueError`` の側しか通らないため、``except`` から ``TypeError`` が
+    落ちても誰も気づけない。
+
+    ここで投げると**設定ファイルが壊れているだけでアプリが起動しない**
+    （読んでいるのは起動時なので、画面が出る前に終わる）。
+    """
+    from editor_app.editor import WHEEL_SCROLL_LINES
+    from editor_app.settings import load_wheel_scroll_lines
+
+    broken_settings("[editor]\nwheel_scroll_lines=3, 5\n")
+    assert load_wheel_scroll_lines() == WHEEL_SCROLL_LINES
+
+
 def test_comma_in_editor_colors_does_not_crash(broken_settings) -> None:
     broken_settings("[editor]\ncustom_background=#fff, #000\ncustom_foreground=a, b\n")
     assert load_editor_colors() == (None, None)

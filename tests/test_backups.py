@@ -353,6 +353,57 @@ def test_two_backups_in_the_same_moment_both_survive(tmp_path: Path) -> None:
     assert second.read_bytes() == b"two"
 
 
+def test_the_names_of_two_backups_in_the_same_moment(tmp_path: Path) -> None:
+    """名前の形そのもの——1 件目は**日時だけ**、2 件目から**枝番**が付く。
+
+    すぐ上のテストは「2 つの名前が違うこと」(``first != second``) しか見て
+    いないので、**1 件目にも枝番が付く形**（``-0``）になっても緑のまま
+    通り抜ける。89 回目に ``"" if attempt == 0 else f"-{attempt}"`` の cond を
+    False に固定して確かめたところ、実際に 2316 件すべてが緑だった。
+
+    一覧は索引 (JSON) を見るので**壊れはしない**。崩れるのは、利用者が
+    ``~/.cache/tuxpad/backups`` を直に見たときの見え方（``-0`` の付いた名前が
+    並ぶ）と、**枝番は「名前がぶつかったときだけ」の印**という意味づけの
+    方である。
+    """
+    path = tmp_path / "sample.txt"
+    moment = datetime(2026, 8, 17, 18, 15, 59)
+    path.write_bytes(b"one")
+    first = backups.backup_file(path, now=moment)
+    path.write_bytes(b"two")
+    second = backups.backup_file(path, now=moment)
+
+    # %Y%m%d-%H%M%S-%f。マイクロ秒は 0（`moment` に端数が無い）。
+    assert first.name == "20260817-181559-000000.bak"
+    assert second.name == "20260817-181559-000000-1.bak"
+
+
+def test_prune_uses_the_retention_days_it_was_given(tmp_path: Path) -> None:
+    """``retention_days`` に渡した日数で期限を決めること（既定を見ない）。
+
+    既にある ``retention_days=0`` のテストは
+    ``prune(protected=copy, retention_days=0) == []`` を見ているが、
+    **``protected`` が守るので何も捨てないのが正しい答え**であり、引数を
+    無視して既定の :data:`backups.RETENTION_DAYS` を見ても同じ ``[]`` に
+    なる。89 回目に ``RETENTION_DAYS if retention_days is None else
+    retention_days`` の cond を True に固定して確かめたところ、
+    2316 件すべてが緑のまま通り抜けた（＝**この引数の効き目はどこでも
+    縛られていなかった**）。
+
+    ``RETENTION_DAYS`` は「将来 UI から変えられるように」1 か所で変えられる
+    作りにしてある（:func:`backups.prune` の説明）。その引数が黙って無視
+    されると、**保持期間の設定を足したときに何も効かない**。
+    """
+    path = tmp_path / "sample.txt"
+    path.write_text("いま控えた\n", encoding="utf-8")
+    copy = backups.backup_file(path)
+
+    # 0 日＝「溜めない」。いま控えたものも期限切れになる（`protected` 無し）。
+    assert backups.prune(retention_days=0) == [copy]
+    assert not copy.exists()
+    assert backups.list_backups(path) == []
+
+
 def test_backup_refuses_rather_than_overwrite_when_no_name_is_free(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -720,6 +771,31 @@ def test_restore_on_untitled_tab_says_so(window: MainWindow, informed, chosen) -
     assert window.restore_from_backup() is False
 
     assert informed and "保存されていない" in informed[0][1]
+    assert chosen.items == []
+
+
+def test_restore_without_a_tab_returns_false_and_asks_nothing(
+    window: MainWindow, informed, chosen
+) -> None:
+    """**タブが 1 つも無いときの「控えから復元」は、何も尋ねず False を返すこと。**
+
+    「タブが無ければ False」は保存・名前を付けて保存・開き直し・再読み込み・
+    `Ctrl+W` では縛られていたが、**復元だけ抜けていた**（2026-11-05（91 回目）
+    に変異 ``fc-restore-no-editor-true`` が**全 2326 件が緑のまま生き残って**
+    分かった。すぐ上の 2 件は「無題のタブ」「控えが無い」で、どちらも
+    **タブはある**状態）。
+
+    `restore_from_backup()` は「ファイル」メニューから呼ばれる。True を
+    返すと**呼び出し側は「復元できた」と受け取る**ので、タブが無い状態で
+    成功を名乗らせない。控えの一覧も出さない（戻す先が無いため）。
+    """
+    editor = window.current_editor()
+    editor.set_modified(False)
+    window.close_editor(editor)
+    assert window.current_editor() is None
+
+    assert window.restore_from_backup() is False
+
     assert chosen.items == []
 
 

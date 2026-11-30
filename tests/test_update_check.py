@@ -86,8 +86,25 @@ def test_manual_check_always_reports(window: MainWindow, shown, state: str) -> N
 
 
 def test_manual_check_up_to_date_says_latest(window: MainWindow, shown) -> None:
+    """「最新です」は、**落ち着いた知らせ**として出すこと。
+
+    91 回目が ``STATE_DIRTY`` で見つけたのと**同じ形の穴**が、こちらにも
+    残っていた（2026-11-08（92 回目）に変異 ``uc-uptodate-icon-is-warning``
+    で実際に通り抜けた）。文面だけを見ていると、**警告の顔で「最新です」と
+    言う**状態を緑のまま通してしまう。
+
+    実機では、**手動で「更新の確認」を選んで最新だったとき**——つまり
+    いちばん普通に起こる場合がこれにあたる。何も問題が無いのに警告の
+    絵が出ると、利用者は**壊れていない仕組みを直そうとする**。
+
+    そこで文面に加えて (1) 絵は ``Information``（``Warning`` ではない）、
+    (2) 失敗したときの文面が混ざっていないこと、の 2 つも縛る。
+    """
     window._handle_update_check_result(status(STATE_UP_TO_DATE), True)
-    assert "最新" in shown[0][2]
+    icon, _title, text = shown[0]
+    assert "最新" in text
+    assert icon == QMessageBox.Icon.Information
+    assert "確認できませんでした" not in text
 
 
 def test_manual_check_failure_shows_reason(window: MainWindow, shown) -> None:
@@ -101,10 +118,32 @@ def test_manual_check_failure_shows_reason(window: MainWindow, shown) -> None:
 
 
 def test_manual_check_dirty_explains_skip(window: MainWindow, shown) -> None:
+    """「手を入れてあるので見送った」は、**落ち着いた知らせ**として出すこと。
+
+    理由の文 (``detail``) が出ているだけでは足りない。この枝を丸ごと外すと
+    ``STATE_DIRTY`` は最後の ``else``（＝確認そのものが失敗したとき）へ落ちる
+    が、そこは ``"更新を確認できませんでした。\n\n" + detail`` を出すので
+    **理由の文はそのまま含まれてしまう**。「見送りました」が入っているかだけを
+    見ていると、**警告の顔で「確認できませんでした」と言う**状態を緑のまま
+    通してしまう（2026-11-05（91 回目）に変異 ``uc-dirty-falls-through``
+    で実際に通り抜けた）。
+
+    実機では、**git で入れた Tuxpad に自分で手を入れていれば普通に起こる**
+    （``test_untracked_file_counts_as_dirty`` のとおり、追跡されていない
+    ファイルが 1 つあるだけでも ``STATE_DIRTY`` になる）。確認は正しく
+    働いているのに「確認できませんでした」と警告されると、利用者は
+    **壊れていない仕組みを直そうとする**。
+
+    そこで (1) 絵は ``Information``（``Warning`` ではない）、
+    (2) 失敗したときの文面が混ざっていないこと、の 2 つも縛る。
+    """
     window._handle_update_check_result(
         status(STATE_DIRTY, detail="未コミットの変更があるため、更新を見送りました。"), True
     )
-    assert "見送りました" in shown[0][2]
+    icon, _title, text = shown[0]
+    assert "見送りました" in text
+    assert icon == QMessageBox.Icon.Information
+    assert "確認できませんでした" not in text
 
 
 # ----------------------------------------------------------------------

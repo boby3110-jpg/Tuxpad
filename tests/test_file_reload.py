@@ -365,6 +365,34 @@ def test_reload_clamps_cursor_when_file_shrinks(
     assert editor.textCursor().position() == len("か\n")
 
 
+def test_reload_keeps_cursor_at_end_with_characters_outside_bmp(
+    window: MainWindow, tmp_path: Path, monkeypatch
+) -> None:
+    """絵文字のある本文で、末尾に居たカーソルが読み直しで手前へずれないこと。
+
+    カーソルの位置は Qt の数え方（UTF-16 単位。絵文字 1 つで 2）なのに、
+    以前は上限を Python の文字数（絵文字 1 つで 1）で切っていたため、
+    末尾に居たカーソルが絵文字の数だけ手前へずれていた（2026-11-12、
+    引き継ぎ ⑱「操作の直後の状態」の監査で発見）。
+    """
+    path = tmp_path / "emoji.txt"
+    path.write_text("😀😀abc", encoding="utf-8")
+    editor = window.open_path(path)
+
+    cursor = editor.textCursor()
+    cursor.movePosition(cursor.MoveOperation.End)
+    editor.setTextCursor(cursor)
+    end = editor.textCursor().position()
+    assert end == 7  # 絵文字 2 つ×2 + 3
+
+    _patch_prompt(monkeypatch, QMessageBox.StandardButton.Yes)
+    path.write_text("😀😀abd", encoding="utf-8")  # 同じ長さで中身だけ違う
+    window._maybe_reload_changed_file(path)
+
+    assert editor.toPlainText() == "😀😀abd"
+    assert editor.textCursor().position() == end
+
+
 # ----------------------------------------------------------------------
 # ウィンドウを閉じた後に、保留中の再読み込みが後追いで動かないこと
 # （2026-08-16（26 回目）。CI が理由もなく赤くなる原因を塞いだもの）

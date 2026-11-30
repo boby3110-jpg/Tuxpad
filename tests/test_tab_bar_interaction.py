@@ -337,6 +337,72 @@ def test_hovering_the_close_button_changes_the_look(bar: MultiRowTabBar) -> None
     assert bar.grab().toImage() != plain
 
 
+def test_moving_between_tabs_moves_the_hover(bar: MultiRowTabBar) -> None:
+    """隣のタブへカーソルを移すと、光る場所もそちらへ移る。
+
+    ホバーの塗り直しは「前と変わったか」で間引いている。その条件から
+    **タブ番号の比較**が落ちると、× に乗ったかどうかが変わらない動き
+    （名前の上を横へなぞる）では塗り直されず、**最初に乗ったタブが
+    光ったまま**になる（カーソルの下のタブは光らない）。どのタブを
+    掴もうとしているのか分からなくなる。
+    """
+    fill(bar, 3, prefix="ホバー移動")
+    bar.setCurrentIndex(0)
+
+    move(bar, bar.tabRect(1).center(), buttons=Qt.MouseButton.NoButton)
+    on_first = bar.grab().toImage()
+
+    move(bar, bar.tabRect(2).center(), buttons=Qt.MouseButton.NoButton)
+
+    assert bar.grab().toImage() != on_first
+
+
+def test_sliding_from_the_name_onto_the_close_button_lights_it(
+    bar: MultiRowTabBar,
+) -> None:
+    """同じタブの名前の上から × へ滑らせると、× が光る。
+
+    同上の条件から **× に乗ったかの比較**が落ちると、タブ番号が変わらない
+    この動きでは塗り直されず、**× に乗っているのに光らない**（押せる場所
+    だと分からないまま、タブが閉じる）。
+    """
+    fill(bar, 3, prefix="×へ滑る")
+    bar.setCurrentIndex(0)
+
+    name_spot = QPoint(bar.tabRect(1).left() + 5, bar.tabRect(1).center().y())
+    assert bar.tabAt(name_spot) == 1
+    assert not bar.closeButtonRect(1).contains(name_spot)
+    move(bar, name_spot, buttons=Qt.MouseButton.NoButton)
+    on_name = bar.grab().toImage()
+
+    move(bar, bar.closeButtonRect(1).center(), buttons=Qt.MouseButton.NoButton)
+
+    assert bar.grab().toImage() != on_name
+
+
+def test_leaving_the_bar_clears_the_hover_on_a_tab_name(bar: MultiRowTabBar) -> None:
+    """× ではなく名前の上に居たときも、バーから出たらホバーを消す。
+
+    :func:`test_leaving_the_bar_clears_the_hover` は × に乗った状態
+    （``_hover_close`` が立っている）からの離脱しか見ていないので、
+    消す条件から **乗っているタブの有無**が落ちても赤くならなかった。
+    その形だと、名前の上から外へカーソルを抜いたときに
+    **タブが光ったまま残る**。
+    """
+    fill(bar, 3, prefix="名前から離脱")
+    bar.setCurrentIndex(0)
+    plain = bar.grab().toImage()
+
+    name_spot = QPoint(bar.tabRect(1).left() + 5, bar.tabRect(1).center().y())
+    assert not bar.closeButtonRect(1).contains(name_spot)
+    move(bar, name_spot, buttons=Qt.MouseButton.NoButton)
+    assert bar.grab().toImage() != plain
+
+    QApplication.sendEvent(bar, QEvent(QEvent.Type.Leave))
+
+    assert bar.grab().toImage() == plain
+
+
 def test_leaving_the_bar_clears_the_hover(bar: MultiRowTabBar) -> None:
     """カーソルがタブバーから出たら、ホバーの見た目を消す。
 
@@ -422,6 +488,23 @@ def test_tooltip_is_hidden_on_empty_area(bar: MultiRowTabBar, tooltips) -> None:
     assert tooltips.shown == []
     assert tooltips.hidden == 1
 
+
+def test_tooltip_shows_the_first_tabs_tooltip(bar: MultiRowTabBar, tooltips) -> None:
+    """**1 枚目のタブ**でもツールチップ（フルパス）を出す。
+
+    上の :func:`test_tooltip_shows_the_tab_tooltip` は 2 枚目（位置 1）で
+    見ているので、``index >= 0`` の守りが ``index > 0`` に変わっても
+    全 2324 件が緑のまま通り抜ける（90 回目に変異で判明）。
+    位置 0 は「いちばんよく触るタブ」なので、ここを別に縛る。
+    """
+    fill(bar, 3, prefix="説明")
+    bar.setTabToolTip(0, "/home/user/文書/説明0.txt")
+
+    handled = send_tooltip_request(bar, bar.tabRect(0).center())
+
+    assert handled
+    assert [text for _pos, text in tooltips.shown] == ["/home/user/文書/説明0.txt"]
+    assert tooltips.hidden == 0
 
 # ----------------------------------------------------------------------
 # 右クリック（Wayland でも確実に効く移動手段の入り口）
@@ -698,6 +781,26 @@ def test_move_tab_to_the_same_place_does_nothing(bar: MultiRowTabBar) -> None:
     assert bar.currentIndex() == 1
 
 
+def test_close_button_rect_ignores_an_invalid_index(bar: MultiRowTabBar) -> None:
+    """無い位置の × を訊かれたら、空の矩形を返す（例外を投げない）。
+
+    ``closeButtonRect()`` は「× を出さない」条件（``_closable`` が偽）
+    だけでなく、**位置そのものが無効な場合**にも空を返す。後者が落ちると
+    ``self._tabs[index]`` が ``IndexError`` になり、タブを 1 枚閉じた直後の
+    マウス移動のような「位置が古くなった」瞬間に例外で落ちる。
+    """
+    fill(bar, 2, prefix="無効")
+    assert bar.tabsClosable()
+
+    assert bar.closeButtonRect(5).isEmpty()
+    assert bar.closeButtonRect(-1).isEmpty()
+    # タブが 1 つも無い状態でも同じ。
+    bar.removeTab(1)
+    bar.removeTab(0)
+    assert bar.count() == 0
+    assert bar.closeButtonRect(0).isEmpty()
+
+
 def test_set_current_index_ignores_an_invalid_index(bar: MultiRowTabBar) -> None:
     fill(bar, 2, prefix="無効")
     bar.setCurrentIndex(0)
@@ -720,6 +823,47 @@ def test_set_current_index_on_an_empty_bar_is_safe(bar: MultiRowTabBar) -> None:
     assert bar.currentIndex() == -1
     assert changed == []
 
+
+def test_tab_queries_ignore_an_invalid_index(bar: MultiRowTabBar) -> None:
+    """無い位置のタブ名・ツールチップ・矩形・段を訊かれても、空の答えを返す。
+
+    ``closeButtonRect()`` と同じ理由（上の
+    :func:`test_close_button_rect_ignores_an_invalid_index`）。この 4 つは
+    **docstring で「無効な位置なら空／-1」と約束している**のに、無効な位置を
+    渡すテストが 1 件も無かった（90 回目に変異で判明）。守りを外しても
+    全 2324 件が緑のまま通り抜ける。
+
+    実害は「タブが 1 枚減った直後」に出る。タブを閉じた瞬間はマウスの下の
+    位置が古くなっており、描画やホバーの計算が消えた位置を訊きうる。
+    ここで ``IndexError`` になると**編集中のウィンドウがそのまま落ちる**ので、
+    未保存の編集が消える（利用者の最優先事項に反する）。
+    """
+    fill(bar, 2, prefix="無効")
+    bar.setTabToolTip(0, "/home/user/文書/無効0.txt")
+
+    for index in (5, -1):
+        assert bar.tabText(index) == ""
+        assert bar.tabToolTip(index) == ""
+        assert bar.tabRect(index).isEmpty()
+        assert bar.tabRow(index) == -1
+
+    # タブが 1 つも無い状態でも同じ（0 も無効になる）。
+    bar.removeTab(1)
+    bar.removeTab(0)
+    assert bar.count() == 0
+    assert bar.tabText(0) == ""
+    assert bar.tabToolTip(0) == ""
+    assert bar.tabRect(0).isEmpty()
+    assert bar.tabRow(0) == -1
+
+    # 有効な位置では本物が返ること（上の assert が「常に空」でも通って
+    # しまわないように、反対側も縛る）。
+    fill(bar, 1, prefix="有効")
+    bar.setTabToolTip(0, "/home/user/文書/有効0.txt")
+    assert bar.tabText(0) == "有効0.txt"
+    assert bar.tabToolTip(0) == "/home/user/文書/有効0.txt"
+    assert not bar.tabRect(0).isEmpty()
+    assert bar.tabRow(0) == 0
 
 # ----------------------------------------------------------------------
 # 表示に関わるその他

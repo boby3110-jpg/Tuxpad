@@ -344,6 +344,45 @@ def test_apply_update_reports_dependency_changes(clone: Path, upstream: Path) ->
     assert "requirements.txt" in result.changed_files
 
 
+def test_apply_update_ignores_output_from_a_failed_diff(
+    clone: Path, upstream: Path, monkeypatch
+) -> None:
+    """**差分の取得が失敗したら、その標準出力は使わないこと。**
+
+    取り込み後に ``git diff --name-only`` で「何が変わったか」を見て、
+    ``requirements.txt`` / ``install.sh`` が変わっていれば
+    「``./install.sh`` の再実行を」と案内する。ここで**失敗した
+    コマンドの出力をそのまま信じると、変更ファイルの一覧が嘘になる**
+    （`GitResult.text` は標準出力なので、普通は空だが、
+    **非 0 で終わりつつ途中まで書けている**場合がありうる）。
+
+    2026-11-05（91 回目）に変異 ``updater-changed-files-when-diff-failed``
+    （`if changed.ok` を外す）が**全 2326 件が緑のまま生き残った**ため、
+    「失敗したコマンドの出力は使わない」という約束をここで縛る。
+    """
+    commit(upstream, "requirements.txt", "PySide6>=6.9\n")
+    status = check_for_updates(clone)
+
+    real_run_git = updater.run_git
+
+    def run_git_with_failing_diff(repo_root, *args, **kwargs):
+        result = real_run_git(repo_root, *args, **kwargs)
+        if args[:2] == ("diff", "--name-only"):
+            # 「失敗したのに標準出力には中身がある」状態を作る。
+            return updater.GitResult(False, stdout=result.stdout, stderr="diff に失敗した")
+        return result
+
+    monkeypatch.setattr(updater, "run_git", run_git_with_failing_diff)
+
+    result = apply_update(clone, status.target)
+
+    # 取り込み自体は成功している（差分が取れないだけ）。
+    assert result.ok is True
+    # 失敗した出力は 1 行も使わない。
+    assert result.changed_files == ()
+    assert result.dependencies_changed is False
+
+
 def test_apply_update_ignores_ordinary_changes_for_dependency_hint(
     clone: Path, upstream: Path
 ) -> None:

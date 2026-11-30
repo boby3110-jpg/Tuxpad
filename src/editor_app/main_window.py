@@ -48,6 +48,20 @@ MODIFIED_MARK = "*"
 AMBIGUOUS_ENCODING_MARK = "?"
 
 
+#: 保存した大きさが無い・戻せなかったときに開く大きさ（横, 縦）。
+#: 利用者の依頼（引き継ぎ⑳、2026-11-29）で 1000×700 から変更した。
+DEFAULT_WINDOW_SIZE = (520, 600)
+
+#: 保存した大きさを「戻せた」ことにしてよい下限（幅・高さとも）。これより
+#: 小さい窓は、人が意図して縮めたものではなく、保存か復元のどこかで値が
+#: 壊れた（画面の構成が変わった・素の大きさのまま保存された等）と見なして、
+#: 既定の大きさで開き直す。200 はメニューバーとタブ 1 段・数行の本文が
+#: かろうじて見える程度で、普段使いでこれより小さくする理由は無い。
+#: 一方で、利用者が普段使う幅 520 前後よりは十分に小さいので、
+#: 意図した大きさを誤って捨てることも無い。
+MIN_RESTORED_WINDOW_SIZE = 200
+
+
 class MainWindow(
     FileCommandsMixin,
     ViewSettingsMixin,
@@ -109,12 +123,9 @@ class MainWindow(
         #: なっていない）なら、生成順で一番古いものが選ばれる。
         self._last_activated_at = 0
         # 前回終了時点のウィンドウ位置・サイズを復元する（実機フィードバック
-        # により追加）。保存が無ければ従来通りの既定サイズにする。
-        geometry = load_window_geometry()
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-        else:
-            self.resize(1000, 700)
+        # により追加）。保存が無いとき・戻せなかったとき・戻せても小さすぎる
+        # ときは既定の大きさにする（引き継ぎ⑳。説明は _restore_window_geometry）。
+        self._restore_window_geometry()
         self.setAcceptDrops(True)
 
         # テーマ（ライト/ダーク）のパレットをこのウィンドウへ直接適用しておく。
@@ -250,6 +261,9 @@ class MainWindow(
         :meth:`~editor_app.file_watch.FileWatchMixin._poll_network_files`
         は ``stat`` を 1 回もせずに帰る）。
 
+        **裏にいる間に気づいた外部変更の確認も、ここで出す**（引き継ぎ ⑲
+        の 4。:meth:`~editor_app.file_watch.FileWatchMixin._may_prompt_reload`）。
+
         **``stat`` は別スレッドで走るので、ここで待たされることはない**
         （引き継ぎ ⑮）。別スレッドにする前は、最前面に出した瞬間に
         rclone 上のファイルを見に行って**画面が 1〜3 秒止まって**いた
@@ -259,6 +273,8 @@ class MainWindow(
             MainWindow._activation_counter += 1
             self._last_activated_at = MainWindow._activation_counter
             self._poll_network_files()
+            # 裏にいる間に気づいた外部変更の確認を、いま出す（⑲ の 4）。
+            self._resume_pending_reloads_if_allowed()
         super().changeEvent(event)
 
     # ------------------------------------------------------------------
@@ -471,6 +487,16 @@ class MainWindow(
         self._refresh_file_watches()
         if self.tabs.count() == 0:
             self.close()
+            return True
+        # 閉じたあとに表示されているタブへフォーカスを渡す（2026-11-11 実機
+        # フィードバック）。渡さないと、表示は隣のタブへ切り替わったのに
+        # **打っても何も入らない**（本文をクリックし直すまで入力できない）。
+        # 新規タブ (`new_file`) やタブ切り替え (`_activate_tab_by_offset`) と
+        # 同じ扱いに揃える。× で表示中でないタブを閉じたときも、いま見えて
+        # いるタブへ渡す（× を押した時点でフォーカスはタブバーへ移っている）。
+        current = self.current_editor()
+        if current is not None:
+            current.setFocus()
         return True
 
     def _confirm_save_with_remember_option(
@@ -550,6 +576,32 @@ class MainWindow(
         self.search_panel.close()
         if self in MainWindow._open_windows:
             MainWindow._open_windows.remove(self)
+
+    def _restore_window_geometry(self) -> None:
+        """前回閉じたときの位置・大きさを戻す。戻せなければ既定の大きさにする.
+
+        既定の大きさ（:data:`DEFAULT_WINDOW_SIZE`）にするのは次の 3 つ:
+
+        1. 保存した値が無い（初回起動・設定を消した）。
+        2. 戻すのに失敗した。``restoreGeometry()`` は、値が壊れている・
+           画面の構成が保存時と違う等で断ると ``False`` を返し、**大きさを
+           何も変えない**。戻り値を見ずにいると QMainWindow の素の大きさ
+           （とても小さい）のまま開いてしまう。「更新のあと窓がとても
+           小さく開く」（引き継ぎ⑳）のいちばんの候補がこれ。
+        3. 戻せたが、幅か高さが :data:`MIN_RESTORED_WINDOW_SIZE` 未満。
+
+        普通に戻せた大きさはそのまま尊重する（前回閉じたときの大きさで開く）。
+        最大化の状態も ``restoreGeometry()`` がそのまま戻す。
+        """
+        geometry = load_window_geometry()
+        if geometry is not None and self.restoreGeometry(geometry):
+            size = self.size()
+            if (
+                size.width() >= MIN_RESTORED_WINDOW_SIZE
+                and size.height() >= MIN_RESTORED_WINDOW_SIZE
+            ):
+                return
+        self.resize(*DEFAULT_WINDOW_SIZE)
 
     # ------------------------------------------------------------------
     # タブ表示の更新

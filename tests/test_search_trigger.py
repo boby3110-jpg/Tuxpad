@@ -269,13 +269,18 @@ def test_replace_all_without_pressing_enter_still_works(window: MainWindow) -> N
 
 
 def test_replace_one_without_pressing_enter_still_works(window: MainWindow) -> None:
+    """Enter を押さずに「置換」でも検索される。1 回目は 1 件目を見せるだけで、
+    2 回目で置換する（引き継ぎ ⑲ の 1。見えていない所をいきなり書き換えない）。"""
     make_tabs(window, "foo bar foo\n")
     window.show_replace_panel()
     type_query(window, "foo")
     window.search_panel._replace_input.setPlainText("BAZ")
 
     window._replace_current_match()
+    assert window.current_editor().toPlainText() == "foo bar foo\n"
+    assert window.search_panel._count_label.text() == "1/2 件"
 
+    window._replace_current_match()
     assert window.current_editor().toPlainText() == "BAZ bar foo\n"
 
 

@@ -487,15 +487,27 @@ def test_minimized_window_still_polls(
     ``isVisible()`` で書くと最小化まで巻き込み、**タスクバーに入れている
     あいだ外部変更に気づかない**——実機でいちばん起こりやすい形で
     不具合そのものに戻る。``isHidden()`` は最小化では ``False`` になる。
+
+    気づいた変更は、**最小化している間は確認を出さずに覚えておき**、
+    元に戻したときに出す（引き継ぎ ⑲ の 4。裏で確認が前面に出て入力を
+    奪わないため）。
     """
     _pretend_network(monkeypatch, sample)
-    window.open_path(sample)
+    editor = window.open_path(sample)
+    assert editor is not None
     messages = _patch_prompt(monkeypatch, QMessageBox.StandardButton.Yes)
 
     window.showMinimized()
     assert window.isHidden() is False
     _rewrite(sample, "最小化中に書き換わった、もっと長い内容\n")
     window._poll_network_files()
+    window._process_pending_reloads()
+
+    assert messages == []
+    assert str(editor.path) in window._pending_reload_paths
+
+    window.showNormal()
+    monkeypatch.setattr(window, "_may_prompt_reload", lambda: True)
     window._process_pending_reloads()
 
     assert len(messages) == 1
@@ -786,6 +798,39 @@ def test_unreadable_mount_table_falls_back_to_local(tmp_path: Path) -> None:
     倒れた先が「ローカル」なら、動きは今までどおり（inotify だけ）になる。
     """
     assert file_watch.read_mount_table(tmp_path / "ありません") == ()
+
+
+def test_mount_table_falls_back_to_local_for_any_read_error(tmp_path: Path) -> None:
+    """``/proc/mounts`` が「無い」以外の理由で読めなくても、空に倒れること。
+
+    すぐ上の :func:`test_unreadable_mount_table_falls_back_to_local` は
+    **無いパス（``FileNotFoundError``）しか通らない**ので、守りを
+    ``except FileNotFoundError:`` へ狭めても誰も気づけなかった
+    （93 回目に変異 ``fw-mounts-only-catches-missing`` で判明）。
+
+    「無い」以外も倒れないことを縛るのが大事なのは、ここが
+    **タブを開くたびに通る道**だからである。読めないまま例外が外へ出ると、
+    ネットワーク上のファイルの見回りどころか**ファイルを開くだけで落ちる**。
+    ``/proc`` を絞った容れ物（`hidepid`・`/proc` を渡していない
+    コンテナ）や、``/proc`` が無い環境の代わりに変なパスを掴まされた場合に
+    実際に起こりうる。
+
+    ここでディレクトリを食わせているのは、**``IsADirectoryError`` が
+    ``OSError`` であって ``FileNotFoundError`` ではない**うえ、
+    ``chmod`` と違って**root でも必ず失敗する**ためである
+    （テストが root で走る容れ物では ``chmod 000`` は素通りしてしまう）。
+    """
+    directory = tmp_path / "mounts-is-a-directory"
+    directory.mkdir()
+
+    # 念のため、狙った種類の失敗になっていることを確かめておく
+    # （ここが FileNotFoundError になっていると、このテストは
+    # 上のテストと同じものを 2 回見ているだけになる）。
+    with pytest.raises(OSError) as caught:
+        directory.read_text(encoding="utf-8")
+    assert not isinstance(caught.value, FileNotFoundError)
+
+    assert file_watch.read_mount_table(directory) == ()
 
 
 def test_malformed_mount_lines_are_skipped(tmp_path: Path) -> None:

@@ -101,6 +101,7 @@ def test_replace_after_editing_replaces_the_right_place(
     make_tabs(window, "あいうえお テスト かきくけこ")
     editor = window.current_editor()
     open_replace_panel(window, "テスト", "置換後")
+    window.search_panel._go_to_next_match()  # 1 件目を指した状態（Enter）
 
     cursor = editor.textCursor()
     cursor.setPosition(0)
@@ -108,6 +109,10 @@ def test_replace_after_editing_replaces_the_right_place(
     editor.insertPlainText("XXXXX")
     wait_for_refresh(qtbot)
 
+    # 検索し直すと「どれを指しているか」は捨てられるので、1 回目は
+    # 1 件目を見せるだけ（引き継ぎ ⑲ の 1）。
+    window._replace_current_match()
+    assert editor.toPlainText() == "XXXXXあいうえお テスト かきくけこ"
     window._replace_current_match()
 
     assert editor.toPlainText() == "XXXXXあいうえお 置換後 かきくけこ"
@@ -152,6 +157,7 @@ def test_replace_before_refresh_does_not_corrupt_text(window: MainWindow) -> Non
     make_tabs(window, "あいうえお テスト かきくけこ")
     editor = window.current_editor()
     open_replace_panel(window, "テスト", "置換後")
+    window.search_panel._go_to_next_match()  # 1 件目を指した状態（Enter）
 
     cursor = editor.textCursor()
     cursor.setPosition(0)
@@ -167,6 +173,7 @@ def test_replace_before_refresh_tells_the_user(window: MainWindow) -> None:
     make_tabs(window, "あいうえお テスト かきくけこ")
     editor = window.current_editor()
     open_replace_panel(window, "テスト", "置換後")
+    window.search_panel._go_to_next_match()  # 1 件目を指した状態（Enter）
 
     cursor = editor.textCursor()
     cursor.setPosition(0)
@@ -183,14 +190,19 @@ def test_replace_before_refresh_leaves_usable_results(window: MainWindow) -> Non
     make_tabs(window, "あいうえお テスト かきくけこ")
     editor = window.current_editor()
     open_replace_panel(window, "テスト", "置換後")
+    window.search_panel._go_to_next_match()  # 1 件目を指した状態（Enter）
 
     cursor = editor.textCursor()
     cursor.setPosition(0)
     editor.setTextCursor(cursor)
     editor.insertPlainText("XXXXX")
     window._replace_current_match()  # 1 回目は見送られる
+    # 検索し直した結果では何も指していないので、2 回目は 1 件目を見せる
+    # だけ（引き継ぎ ⑲ の 1）。
+    window._replace_current_match()
+    assert editor.toPlainText() == "XXXXXあいうえお テスト かきくけこ"
 
-    window._replace_current_match()  # 2 回目
+    window._replace_current_match()  # 3 回目
 
     assert editor.toPlainText() == "XXXXXあいうえお 置換後 かきくけこ"
 
@@ -261,6 +273,106 @@ def test_apply_replacement_with_stale_editor_index_is_skipped(
     assert window._apply_replacement(stale, "置換後", expected="本文") is False
 
 
+# ----------------------------------------------------------------------
+# 2-b. タブ番号が「負」の結果（Python の負の添字は静かに後ろから数える）
+#
+# 歯止めは 3 か所とも ``if not (0 <= editor_index < len(editors))`` の形で、
+# **上限と下限の 2 つ**を見ている。上限（``< len(editors)``）を破ったときは
+# ``IndexError`` で目に見えて落ちるので、上の 2 件のテストが縛っている。
+# 下限（``0 <=``）はそうではない。**``editors[-1]`` は例外を出さず、黙って
+# 「最後のタブ」を指す**ので、下限を落とすと
+#
+#   - 「置換」が、結果一覧で選んだのとは**別のタブの本文を書き換える**
+#   - 「飛ぶ」が、別のタブへ切り替えて関係ない範囲を選ぶ
+#
+# という**静かな壊れ方**になる（利用者の最優先事項「ファイルが壊れる」
+# そのもの。しかも書き換えた側のタブには未保存の印が付くだけで、
+# 何が起きたのかは分からない）。
+#
+# いま ``SearchMatch`` を作っているのは ``search_replace.py`` の
+# ``enumerate`` 1 か所だけなので、**負の番号は今のコードでは起こらない**
+# （2026-11-05（91 回目）に実測で確認）。つまりこの 3 件は
+# 「今ある不具合」ではなく、**下限を落とす変更を将来入れたときに
+# 気づけるようにするための縛り**である。``indexOf()`` や
+# ``currentIndex()`` は見つからないとき・タブが無いときに **-1 を返す**ので、
+# タブ番号の作り方を変えた瞬間に下限は効き始める。
+# ----------------------------------------------------------------------
+def test_apply_replacement_with_a_negative_editor_index_is_skipped(
+    window: MainWindow,
+) -> None:
+    """負のタブ番号で置換しようとしても、どのタブも書き換えないこと。"""
+    tab_a, tab_b = make_tabs(window, "タブA テスト", "タブB テスト")
+    # 本文を入れた時点で未保存の印が付いているので、ここで落としておく。
+    # こうすると「書き換えが起きていないこと」を印でも見分けられる。
+    tab_b.set_modified(False)
+    negative = SearchMatch(
+        editor_index=-1, tab_title="無題-2", position=0, length=3, line=1, snippet="タブB"
+    )
+
+    assert window._apply_replacement(negative, "ZZZ", expected="タブB") is False
+    # -1 が「最後のタブ」として通ってしまうと、tab_b が書き換わる。
+    assert tab_a.toPlainText() == "タブA テスト"
+    assert tab_b.toPlainText() == "タブB テスト"
+    assert not tab_b.is_modified
+
+
+def test_jump_to_match_with_a_negative_editor_index_does_not_switch_tabs(
+    window: MainWindow,
+) -> None:
+    """負のタブ番号へは飛ばないこと（別のタブへ切り替わらない）。"""
+    tab_a, _tab_b = make_tabs(window, "タブA テスト", "タブB テスト")
+    window.tabs.setCurrentWidget(tab_a)
+    before = window.tabs.currentIndex()
+    negative = SearchMatch(
+        editor_index=-1, tab_title="無題-2", position=0, length=3, line=1, snippet="タブB"
+    )
+
+    window.jump_to_match(negative)  # 例外を出さないこと
+
+    assert window.tabs.currentIndex() == before
+
+
+def test_replace_all_skips_results_with_a_negative_editor_index(
+    window: MainWindow, monkeypatch
+) -> None:
+    """全置換に負のタブ番号が混じっても、そのぶんは見送って残りを置換すること。
+
+    :func:`test_replace_all_skips_results_pointing_at_a_missing_tab` の
+    下限側。``editors[-1]`` は例外を出さないので、上限のときのように
+    ``IndexError`` では気づけない。
+
+    **ただし、全置換の外側の歯止めから下限だけを落としても、この結果は
+    変わらない**（2026-11-05（91 回目）に実測）。外側を通り抜けても、
+    1 件ずつ書き換える :meth:`_apply_replacement` が同じ歯止めを
+    もう一度見るので、そこで見送られるため。つまり**外側の下限は
+    二重の守りの外側**で、落としても観測できる違いは出ない
+    （＝変異として登録しても永久に「生存」になる。登録していない理由）。
+
+    このテストが縛っているのは**端から端までの結果**で、
+    「二重の守りが両方とも効かなくなった」ときに赤くなる。
+    """
+    tab_a, tab_b = make_tabs(window, "タブA テスト", "タブB テスト")
+    open_replace_panel(window, "テスト", "ZZZ")
+
+    real_search = window.search_all_tabs
+
+    def search_with_tab_a_negative(query: str) -> list[SearchMatch]:
+        results = []
+        for match in real_search(query):
+            if window.editors()[match.editor_index] is tab_a:
+                match = replace(match, editor_index=-1)
+            results.append(match)
+        return results
+
+    monkeypatch.setattr(window, "search_all_tabs", search_with_tab_a_negative)
+    window._replace_all_matches()
+
+    assert tab_a.toPlainText() == "タブA テスト"
+    # tab_b は自分のぶんだけが 1 回置換される（-1 のぶんが混ざらないこと）。
+    assert tab_b.toPlainText() == "タブB ZZZ"
+    assert window.search_panel._count_label.text() == "1 件を置換しました"
+
+
 def test_replace_all_skips_results_pointing_at_a_missing_tab(
     window: MainWindow, monkeypatch
 ) -> None:
@@ -329,6 +441,10 @@ def test_replace_after_closing_a_tab_hits_the_right_tab(window: MainWindow) -> N
 
     tab_a.set_modified(False)  # 未保存の確認ダイアログを出さない
     window.close_editor(tab_a)
+    # 閉じると検索し直すので「どれを指しているか」は捨てられ、1 回目は
+    # 1 件目を見せるだけ（引き継ぎ ⑲ の 1）。
+    window._replace_current_match()
+    assert [tab_b.toPlainText(), tab_c.toPlainText()] == ["タブB テスト", "タブC テスト"]
     window._replace_current_match()
 
     # 閉じたことで index はずれるが、置換されるのは検索語のあった場所だけ。
@@ -365,6 +481,7 @@ def test_replace_after_moving_a_tab_hits_the_right_tab(window: MainWindow) -> No
     open_replace_panel(window, "テスト", "ZZZ")
 
     window.tabs.moveTab(window.tabs.indexOf(target), window.tabs.count() - 1)
+    window._replace_current_match()  # 1 回目は 1 件目を見せるだけ（⑲ の 1）
     window._replace_current_match()
 
     assert target.toPlainText() == "あ ZZZ"
@@ -513,6 +630,7 @@ def test_slow_search_still_protects_the_text(
     make_tabs(window, "あいうえお テスト かきくけこ")
     editor = window.current_editor()
     open_replace_panel(window, "テスト", "置換後")
+    window.search_panel._go_to_next_match()  # 1 件目を指した状態（Enter）
     window._auto_refresh_on_edit = False
 
     cursor = editor.textCursor()

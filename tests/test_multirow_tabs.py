@@ -298,6 +298,51 @@ def test_height_grows_with_rows(bar: MultiRowTabBar) -> None:
     assert bar.height() >= one_row_height * bar.rowCount()
 
 
+def test_update_height_fixes_the_constraints_even_when_the_height_already_matches(
+    bar: MultiRowTabBar,
+) -> None:
+    """高さが目標どおりでも、min/max が外れていれば固定し直すこと。
+
+    `_update_height()` の `if self.height() != height or
+    self.minimumHeight() != height:` の**右の比較**を縛る。87・88 回目は
+    「`setFixedHeight()` が最小と最大を同じ値にするので、2 つが食い違う道は
+    無い**見込み**」として次回へ回していた。89 回目に実測したところ
+    **見込みは外れていた**: 右だけが True になる状態が実際にある。
+
+    - 親付きウィジェットの既定の高さは **30px**。
+    - `_row_height()` は `fontMetrics().height() + 2 * V_PADDING` なので
+      **フォント次第で 30 になる**（既定フォント 13pt で実際に 30）。
+    - その組み合わせでは初回の `_update_height()` で計算値が 30、
+      `height()` も 30 → **左の比較は False**、`minimumHeight()` は 0 で
+      **右だけが True**。右を落とすと `setFixedHeight()` が呼ばれず、
+      `min=0` / `max=16777215` の**高さが固定されていないタブバー**が残る。
+
+    いまは縦のサイズポリシーが `Fixed` で `sizeHint()` が `height()` を
+    返すため、**見た目の高さは 30px のまま**で不具合には見えない（だから
+    全件が緑のまま通り抜けていた）。**縛っておくのは、ポリシーを
+    `Fixed` 以外に変えた瞬間に `min=0` のタブバーがレイアウトに
+    潰されるから**で、そのときこのテストだけが先に気づける。
+
+    フォントに左右されないよう、**その状態を直接作って分岐を名指しで呼ぶ**
+    （実機のフォント次第にすると、ある環境でだけ何も確かめない形になる）。
+    """
+    bar.addTab("無題-1")
+    height = bar.height()
+    assert bar.minimumHeight() == height, "前提: ここまでで高さは固定されている"
+
+    # 「高さは目標どおりなのに min/max だけ外れている」状態を作る。
+    bar.setMinimumHeight(0)
+    bar.setMaximumHeight(16777215)
+    assert bar.height() == height, "左の比較は False（高さ自体は合っている）"
+    assert bar.minimumHeight() != height, "右の比較だけが True"
+
+    bar._update_height()
+
+    assert bar.minimumHeight() == height
+    assert bar.maximumHeight() == height
+    assert bar.height() == height
+
+
 def test_long_name_is_capped_at_max_width(bar: MultiRowTabBar) -> None:
     """名前が長くてもタブ幅は上限で頭打ちになる (省略表示する)。"""
     set_width(bar, 1200)

@@ -71,7 +71,7 @@ from pathlib import Path
 # requirements.txt に足す必要は無い（配布元の PySide6 でも同じ）。
 import shiboken6
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .diagnostics import log_diagnostic
 from .dialogs import show_message_box
@@ -324,6 +324,12 @@ class FileWatchMixin:
         #: (`file_commands._check_external_change`) が使っている。断っただけで
         #: あの札を進めると、**他のマシンの編集を黙って上書きしてしまう**。
         self._declined_reload_signatures: dict[str, tuple[int, int] | None] = {}
+        # 裏にいる間に覚えておいた確認を、前面に出たときに出す（⑲ の 4）。
+        # 本体の ``ActivationChange`` だけでは、他のアプリから**検索パネル**
+        # へ戻ってきたときに気づけないので、アプリ全体のフォーカスの移りも見る。
+        app = QApplication.instance()
+        if app is not None:
+            app.focusWindowChanged.connect(self._resume_pending_reloads_if_allowed)
 
     def _refresh_file_watches(self) -> None:
         """このウィンドウの開いているファイルのパスを、監視対象と一致させる。
@@ -649,10 +655,59 @@ class FileWatchMixin:
         if self._long_operation_active:
             self._reload_check_timer.start()
             return
+        # 裏にいる・最小化している間は確認を出さない（引き継ぎ ⑲ の 4）。
+        # 他のアプリで打っている最中にモーダルの確認が前面に出ると、打った
+        # キーを奪われる（「大惨事になりかけた」という実機報告）。保留中の
+        # パスは消さずに覚えておき、このウィンドウが前面に出たとき
+        # （:meth:`_resume_pending_reloads_if_allowed`）に今までどおりの流れで
+        # 出す。全置換中と違い、ここではタイマーで回し続けない（いつ前面に
+        # 出るかは分からないので、待つのは前面に出たという知らせの方）。
+        if not self._may_prompt_reload():
+            return
         paths = list(self._pending_reload_paths)
         self._pending_reload_paths.clear()
         for path in paths:
             self._maybe_reload_changed_file(Path(path))
+
+    def _may_prompt_reload(self) -> bool:
+        """いま「再読み込みしますか？」の確認を出してよいか（引き継ぎ ⑲ の 4）。
+
+        このウィンドウ（か、このウィンドウに属する検索パネル・ダイアログ）が
+        アプリのアクティブなウィンドウで、最小化もしていないときだけ True。
+        **テストはこのメソッドを差し替えて**「前面にいる／いない」を作る
+        （offscreen ではウィンドウがアクティブ扱いにならないことがあるため）。
+
+        ``isActiveWindow()`` を使わないのは、検索パネル（``Qt.Tool`` の
+        別ウィンドウ）で打っている間は本体が「アクティブでない」と答える
+        ことがあるため。利用者は Tuxpad を使っている最中なので、出してよい。
+        """
+        if self.isMinimized():
+            return False
+        active = QApplication.activeWindow()
+        while active is not None:
+            if active is self:
+                return True
+            parent = active.parentWidget()
+            active = parent.window() if parent is not None else None
+        return False
+
+    def _resume_pending_reloads_if_allowed(self, *_args) -> None:
+        """前面に出た。裏にいる間に覚えておいた確認があれば出す（⑲ の 4）。
+
+        ``QGuiApplication.focusWindowChanged`` と ``MainWindow.changeEvent``
+        （``ActivationChange``）から呼ばれる。その場でモーダルを開かず、
+        いつものデバウンスのタイマーを通す（タイマーが発火したときにもう
+        一度 :meth:`_may_prompt_reload` を見るので、すぐ裏へ戻ったなら
+        出さずに覚えたままになる）。
+        """
+        if not shiboken6.isValid(self):
+            return
+        if not self._pending_reload_paths:
+            return
+        if self._reload_check_timer.isActive():
+            return
+        if self._may_prompt_reload():
+            self._reload_check_timer.start()
 
     def _maybe_reload_changed_file(self, path: Path) -> None:
         """外部で変わったファイルについて、必要なら確認して再読み込みする。
@@ -695,6 +750,9 @@ class FileWatchMixin:
             self._declined_reload_signatures.pop(key, None)
             return
 
+        # 確認のために変わったタブを見せるが、答えたら元のタブへ戻す
+        # （引き継ぎ ⑲ の 2。「すべて保存」と同じ扱い）。
+        previous = self.current_editor()
         self.tabs.setCurrentWidget(editor)
         if editor.is_modified:
             message = (
@@ -726,15 +784,42 @@ class FileWatchMixin:
             self._reload_editor_content(
                 editor, text, encoding, newline, alternatives=content.alternatives
             )
-            return
+        else:
+            self._decline_reload(key, resolved)
+        self._return_to_tab_after_reload_prompt(previous, editor)
 
-        # 断られた。**この状態のディスクについては訊き直さない**
-        # （引き継ぎ ⑭。ポーリングは「違っている」ことを根拠にするので、
-        # 覚えておかないと 45 秒ごとに同じ確認を出し続ける）。
-        # 覚えるのはポーリングを黙らせる札だけで、タブが知っている
-        # ディスクの札 (``disk_signature``) は**進めない**——進めると
-        # 保存直前のチェックが「外部変更は無い」と判断し、断っただけの
-        # 利用者が他のマシンの編集を黙って上書きしてしまう。
+    def _return_to_tab_after_reload_prompt(
+        self, previous: EditorWidget | None, prompted: EditorWidget
+    ) -> None:
+        """外部変更の確認に答えたあと、確認の前に見ていたタブへ戻す（⑲ の 2）。
+
+        確認の前から変わったタブを見ていたなら、そのまま（そこへ打てるよう
+        フォーカスだけ合わせる）。元のタブがその間に閉じられていたら戻さない。
+        """
+        back_to = previous
+        if (
+            back_to is None
+            or not shiboken6.isValid(back_to)
+            or self.tabs.indexOf(back_to) < 0
+        ):
+            valid = shiboken6.isValid(prompted) and self.tabs.indexOf(prompted) >= 0
+            back_to = prompted if valid else None
+        if back_to is None:
+            return
+        self.tabs.setCurrentWidget(back_to)
+        back_to.setFocus()
+
+    def _decline_reload(self, key: str, resolved: Path) -> None:
+        """「再読み込みしますか？」に「いいえ」と答えられた。
+
+        **この状態のディスクについては訊き直さない**
+        （引き継ぎ ⑭。ポーリングは「違っている」ことを根拠にするので、
+        覚えておかないと 45 秒ごとに同じ確認を出し続ける）。
+        覚えるのはポーリングを黙らせる札だけで、タブが知っている
+        ディスクの札 (``disk_signature``) は**進めない**——進めると
+        保存直前のチェックが「外部変更は無い」と判断し、断っただけの
+        利用者が他のマシンの編集を黙って上書きしてしまう。
+        """
         self._declined_reload_signatures[key] = file_signature(resolved)
 
     def _reload_editor_content(
@@ -759,7 +844,12 @@ class FileWatchMixin:
         editor.newline = newline
         editor.set_content(text)
         cursor = editor.textCursor()
-        cursor.setPosition(min(cursor_position, len(text)))
+        # 上限は**読み直したあとの文書の長さ（Qt の数え方＝UTF-16）**で切る。
+        # Python の ``len(text)`` で切ると、絵文字など BMP 外の文字が 1 つ
+        # あるごとに 1 つ短く数えてしまい、末尾に居たカーソルが読み直しで
+        # 手前へずれていた（2026-11-12、引き継ぎ ⑱ の監査で発見）。
+        end = editor.document().characterCount() - 1
+        cursor.setPosition(min(cursor_position, end))
         editor.setTextCursor(cursor)
         editor.ensureCursorVisible()
         # 読み直した以上、このタブが知っているディスクの状態も今の状態。

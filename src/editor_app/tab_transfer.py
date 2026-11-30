@@ -164,8 +164,12 @@ class TabTransferMixin:
         self._refresh_file_watches()
         target._adopt_editor(editor)
         target.tabs.setCurrentWidget(editor)
+        # 移した先では、移したタブへそのまま打てるようにする（新規タブ・
+        # タブ切り替え・閉じると同じ扱い。引き継ぎ ⑱ の監査で見つけた抜け）。
+        editor.setFocus()
         target.raise_()
         target.activateWindow()
+        self._focus_remaining_editor()
 
     def _tear_off_tab_to_new_window(
         self, editor: EditorWidget, global_pos: QPoint
@@ -192,7 +196,27 @@ class TabTransferMixin:
         # ドロップした位置の近くに出す（カーソルの少し左上をウィンドウの左上にする）。
         new_window.move(max(0, global_pos.x() - 80), max(0, global_pos.y() - 20))
         new_window.show()
+        # 切り離した先の新しいウィンドウでも、そのタブへそのまま打てるように
+        # する。元のウィンドウにも、残って見えているタブへフォーカスを戻す
+        # （移動と同じ。引き継ぎ ⑱）。
+        editor.setFocus()
+        self._focus_remaining_editor()
         return new_window
+
+    def _focus_remaining_editor(self) -> None:
+        """タブを送り出したあと、このウィンドウで見えているタブへフォーカスを戻す。
+
+        送り出したタブがフォーカスを持ったまま出ていくので、何もしないと
+        このウィンドウのフォーカスは**どこにも無くなり**、戻ってきて打っても
+        入らない（タブを閉じたときの抜け ``MainWindow.close_editor`` と同じ形。
+        2026-11-11）。ウィンドウが前面に無くても ``setFocus()`` は「次に
+        アクティブになったときにここへ」という予約になるだけで、移した先の
+        ウィンドウから前面を奪わない。タブが 0 枚なら何もしない
+        （呼び出し元がウィンドウを閉じる）。
+        """
+        current = self.current_editor()
+        if current is not None:
+            current.setFocus()
 
     # ------------------------------------------------------------------
     # タブの右クリックメニュー（実機フィードバックにより追加）

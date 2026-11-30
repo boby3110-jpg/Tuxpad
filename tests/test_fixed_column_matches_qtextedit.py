@@ -27,7 +27,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QTextBlock
 from PySide6.QtWidgets import QApplication, QTextEdit
 
 from editor_app.editor import WRAP_FIXED, EditorWidget
@@ -250,3 +250,40 @@ def test_repainting_does_not_keep_re_laying_out_the_same_blocks(qtbot) -> None:
             editor.viewport().repaint()
 
         assert calls == [], f"{text[:2]!r} で描き直すたびに組み直している: {len(calls)} 回"
+
+
+def test_an_invalid_block_does_not_crash_the_layout(qtbot) -> None:
+    """**無効なブロック**を渡されても落ちないこと（``not block.isValid()`` の番）。
+
+    ``blockBoundingRect()`` は Qt から呼ばれる入口で、描画も当たり判定も
+    スクロール量の計算もここを通る。``QPlainTextEdit`` の内部は、文書の
+    端を越えたときなどに**無効な ``QTextBlock``** を渡してくることがある。
+
+    **``QTextBlock`` の「無効」は ``isVisible()`` では分からない。** 実測
+    （2026-11-02、PySide6 6.11.3）:
+
+    - ``QTextBlock().isValid()`` … ``False``
+    - ``QTextBlock().isVisible()`` … **``True``**（妨げにならない）
+    - ``QTextBlock().layout()`` … **``None``**
+
+    つまり ``not block.isValid()`` を落とすと、``isVisible()`` が True な
+    ぶん先へ進み、``_needs_column_layout()`` の ``block.layout().lineCount()``
+    が **``AttributeError: 'NoneType' object has no attribute 'lineCount'``**
+    になる。**描画の最中に落ちる**＝本文欄が描けない（未保存の編集を
+    抱えたまま操作できなくなる）ので、この短絡は飾りではない。
+
+    87 回目はここを「生存・未確定」として次回へ回していた。
+    """
+    editor = _fixed_editor(qtbot)
+    layout = editor.document().documentLayout()
+    assert layout.fixed_columns() > 0, "文字数で折り返している状態で測ること"
+
+    blank = QTextBlock()
+    # 前提（Qt 側の振る舞い）。ここが変わったら、この穴の形も変わる。
+    assert blank.isValid() is False
+    assert blank.isVisible() is True
+    assert blank.layout() is None
+
+    rect = layout.blockBoundingRect(blank)
+
+    assert rect.isEmpty(), f"無効なブロックに大きさが付いた: {rect}"

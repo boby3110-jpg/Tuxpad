@@ -54,6 +54,47 @@ def test_search_highlights_span_across_tabs(window: MainWindow) -> None:
     assert len(editors[2].extraSelections()) == 1
 
 
+def test_the_current_match_is_marked_only_in_its_own_tab(
+    window: MainWindow, qtbot
+) -> None:
+    """「現在指している 1 件」の色は、そのタブの中だけに出る。
+
+    ハイライトはタブごとに ``set_match_highlights()`` を呼んで張り直す。
+    「現在」の 1 件を渡す条件から**タブ番号の照合**が落ちると、
+    その文字位置が**全部のタブで**「現在」の色に塗られる（検索語が
+    どのタブにもある仕事のファイルでは、どれが今の 1 件なのか見分けが
+    付かなくなる。さらに、そのタブの通常ハイライトからは 1 件抜ける）。
+    """
+    from PySide6.QtCore import Qt
+
+    make_tabs(window, "aXaXa\n", "aaa\n")
+    window.show_search_panel()
+    set_query(window, "a")
+
+    qtbot.keyClick(window.search_panel._input, Qt.Key.Key_Return)  # 1 件目へ
+
+    current = window.search_panel.current_match()
+    editors = window.editors()
+    # 1 件目は 2 枚目のタブ（1 枚目は起動時の空タブ）の先頭にある。
+    assert (current.editor_index, current.position) == (1, 0)
+
+    own = editors[1].extraSelections()
+    current_color = next(
+        sel.format.background().color().name()
+        for sel in own
+        if sel.cursor.selectionStart() == current.position
+    )
+    # 前提: そのタブでは「現在」と「それ以外」が別の色で塗られている。
+    assert len({sel.format.background().color().name() for sel in own}) == 2
+
+    other = editors[2].extraSelections()
+    # 3 件とも「それ以外」の色のまま（1 件も「現在」の色に化けない）。
+    assert len(other) == 3
+    colors = {sel.format.background().color().name() for sel in other}
+    assert len(colors) == 1
+    assert current_color not in colors
+
+
 def test_navigating_marks_current_match_distinctly(window: MainWindow, qtbot) -> None:
     from PySide6.QtCore import Qt
 

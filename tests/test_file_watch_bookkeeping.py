@@ -136,11 +136,17 @@ def test_changed_file_tab_comes_to_the_front(
     assert changed is not None and front is not None
     assert window.tabs.currentWidget() is front
 
-    _patch_prompt(monkeypatch, QMessageBox.StandardButton.No)
+    shown_while_asking: list[object] = []
+
+    def fake(*_args, **_kwargs):
+        shown_while_asking.append(window.tabs.currentWidget())
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr("editor_app.file_watch.show_message_box", fake)
     first.write_text("外部で書き換えた内容\n", encoding="utf-8")
     window._maybe_reload_changed_file(changed.path)
 
-    assert window.tabs.currentWidget() is changed
+    assert shown_while_asking == [changed]
 
 
 def _capture_prompt_text(monkeypatch, answer: QMessageBox.StandardButton) -> list[str]:

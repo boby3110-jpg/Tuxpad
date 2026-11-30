@@ -51,6 +51,14 @@ _BIG_FILE_BUDGET_SECONDS = 1.0
 #: 相対的に大きいので 1 倍にはならない）。
 _MAX_GROWTH_FACTOR = 7.0
 
+#: 伸び方の比較を何回まで測り直すか。小さいほうは数十 ms しかかからないので、
+#: テスト全体を流している最中（他のテストの後始末や GC と重なる）だと、
+#: その一瞬の揺れだけで比が 7 倍を超えることがある（2026-11-26（100 回目）、
+#: 全件実行で 1 回だけ赤くなり、単独では何度流しても緑だった）。
+#: 比例して遅くなる作りなら**毎回** 10 倍前後になるので、「1 回でも
+#: 7 倍未満に収まれば緑」にしても取り違えない。
+_GROWTH_ATTEMPTS = 3
+
 
 def _editor(qtbot, lines: int) -> EditorWidget:
     editor = EditorWidget()
@@ -103,12 +111,21 @@ def test_the_cost_barely_grows_with_the_number_of_lines(qtbot) -> None:
     しまう」余地が残る。**伸び方そのもの**を見ておけば、マシンの速さに
     左右されずに作りの違いを捕まえられる。
     """
-    small = _width_change_and_jump_to_both_ends(_editor(qtbot, _SMALL_LINES))
-    big = _width_change_and_jump_to_both_ends(_editor(qtbot, _BIG_LINES))
+    attempts = []
+    for _ in range(_GROWTH_ATTEMPTS):
+        small = _width_change_and_jump_to_both_ends(_editor(qtbot, _SMALL_LINES))
+        big = _width_change_and_jump_to_both_ends(_editor(qtbot, _BIG_LINES))
+        attempts.append((big / small, small, big))
+        if big < small * _MAX_GROWTH_FACTOR:
+            return
 
-    assert big < small * _MAX_GROWTH_FACTOR, (
-        f"行数 10 倍で {big / small:.1f} 倍に伸びた"
-        f"（{_SMALL_LINES} 行 {small * 1000:.0f}ms → {_BIG_LINES} 行 {big * 1000:.0f}ms）。"
+    measured = "、".join(
+        f"{ratio:.1f} 倍（{small * 1000:.0f}ms → {big * 1000:.0f}ms）"
+        for ratio, small, big in attempts
+    )
+    pytest.fail(
+        f"行数 10 倍（{_SMALL_LINES} 行 → {_BIG_LINES} 行）で、"
+        f"{_GROWTH_ATTEMPTS} 回とも {_MAX_GROWTH_FACTOR} 倍以上に伸びた: {measured}。"
         "行数に比例して遅くなる作りに戻っていないか"
     )
 

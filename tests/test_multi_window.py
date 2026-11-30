@@ -602,6 +602,42 @@ def test_window_menu_label_reflects_tab_count(window: MainWindow) -> None:
     assert "ほか 2 タブ" in label_many
 
 
+def test_window_menu_label_names_the_tab_that_is_showing(window: MainWindow, tmp_path) -> None:
+    """ラベルは、そのウィンドウの**いま表示しているタブの名前**で始まる。
+
+    すぐ上のテストは「ほか N タブ」の件数だけを見ていて、**名前の側は
+    1 件も縛っていなかった**。89 回目に
+    ``editor.display_name if editor is not None else "（空）"`` の cond を
+    False に固定して確かめたところ、**どのウィンドウも「（空）」**になるのに
+    2316 件が緑のまま通り抜けた（下の ``test_tab_context_menu_offers_move_and_tear_off``
+    もラベルを ``_window_menu_label`` 自身と比べているので、同じ値が両辺に
+    出て気づけない）。
+
+    このメニューの用途は**どのウィンドウへ送るかを見分けること**なので、
+    名前が出ないと項目が全部同じ文字列になり、**選べなくなる**。移動は
+    未保存の編集を連れて動くため、送り先を間違えるのは実害がある。
+    """
+    path = tmp_path / "見分けたいファイル.txt"
+    path.write_text("中身\n", encoding="utf-8")
+    window.open_path(path)
+
+    label = MainWindow._window_menu_label(window)
+
+    assert label.startswith("「見分けたいファイル.txt」"), label
+
+
+def test_window_menu_label_says_it_is_empty_when_no_tab_is_showing(window: MainWindow) -> None:
+    """タブが 1 つも無いウィンドウは「（空）」と名乗る（``None`` を触って落ちない）。
+
+    上のテストと対で、``editor is not None`` を True に固定した場合
+    （``None.display_name`` で ``AttributeError``）を捕まえる。
+    """
+    window.tabs.clear()
+    assert window.current_editor() is None
+
+    assert MainWindow._window_menu_label(window) == "「（空）」"
+
+
 # ----------------------------------------------------------------------
 # 右クリックメニューそのものの組み立て
 #

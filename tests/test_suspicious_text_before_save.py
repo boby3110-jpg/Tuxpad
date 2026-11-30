@@ -487,3 +487,103 @@ def test_the_ambiguity_mark_survives_a_stopped_save(
 
     assert len(answered) == 1
     assert editor.encoding_alternatives == ("cp932",)  # 印は消えていない
+
+
+def test_the_ellipsis_appears_when_there_are_more_spots_than_listed(
+    window: MainWindow, tmp_path: Path, answered
+) -> None:
+    """**打ち切っていなくても**、並べた数より多ければ「…」で続きを示すこと。
+
+    「…」は 2 つの理由の**どちらか**で出る:
+
+    1. 見つけた件数が、並べる上限（``MAX_LISTED_SUSPICIOUS_SPOTS`` = 5）
+       より多い
+    2. 探す方を打ち切った（``found.truncated``）
+
+    既にある :func:`test_only_the_first_few_spots_are_listed` は 20 行の
+    ファイルなので**2 つとも成り立つ**場面しか見ていない。ここでは
+    **6 件**（並べる上限より多いが、探す上限 ``MAX_SUSPICIOUS_SPOTS``
+    = 20 には届かない＝打ち切っていない）で、理由 1 だけで「…」が
+    出ることを縛る。
+    """
+    path = tmp_path / "六件.txt"
+    fileio.write_text_file(path, "もとの内容\n", "cp932", "\n")
+    editor = window.open_path(path)
+    edit_text(editor, misread("こんにちは\n" * 3, "euc_jp", "cp932"))
+
+    assert window.save_editor(editor) is False
+
+    _title, text = answered[0]
+    # 打ち切っていない（「個以上」ではなく「個」）。
+    assert "それらしい箇所が 6 個あります" in text
+    assert "個以上" not in text
+    assert text.count(" 行目: ") == 5
+    assert "　　…" in text
+
+
+def test_no_ellipsis_when_every_suspicious_spot_is_listed(
+    window: MainWindow, tmp_path: Path, answered
+) -> None:
+    """並べた一覧で**全部**なら、「…」を出さないこと。
+
+    出しっぱなしにすると、見える 4 件の先にまだ化けた箇所があるように
+    読めてしまう。「…」の**無い**ことを縛るテストはこれが 1 件目
+    （87 回目の申し送り）。
+    """
+    path = tmp_path / "四件.txt"
+    fileio.write_text_file(path, "もとの内容\n", "cp932", "\n")
+    editor = window.open_path(path)
+    edit_text(editor, misread("こんにちは\n" * 2, "euc_jp", "cp932"))
+
+    assert window.save_editor(editor) is False
+
+    _title, text = answered[0]
+    assert "それらしい箇所が 4 個あります" in text
+    assert text.count(" 行目: ") == 4
+    assert "　　…" not in text
+
+
+def test_the_ellipsis_appears_when_the_scan_was_cut_off(
+    window: MainWindow, tmp_path: Path, answered, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**探す方を打ち切った**ときも「…」を出すこと（``found.truncated`` の番）。
+
+    こちらは「…」が出る理由 2（上のテストの説明を参照）。
+
+    **いまの定数の組み合わせでは、この道は実際には通らない。** 探す上限
+    (``MAX_SUSPICIOUS_SPOTS`` = 20) が並べる上限
+    (``MAX_LISTED_SUSPICIOUS_SPOTS`` = 5) より大きいので、打ち切るほど
+    見つかったときは必ず ``20 個 > 5 個`` で**理由 1 の側**が先に成り立つ。
+    つまり ``or found.truncated`` は**いまは効いていない**。
+
+    それでも縛っておくのは、**並べる上限を探す上限まで上げたときに
+    静かに壊れる**ところだから（たとえば「ダイアログに 20 件まで並べる」に
+    変えると、理由 1 は成り立たなくなり、打ち切ったことを伝えるのは
+    ``truncated`` だけになる）。そのときに「まだ先にもある」が消えると、
+    利用者は**化けた箇所を全部直したつもりで保存**してしまう。
+
+    実際には通らない道なので、``find_suspicious_text`` の結果を差し替えて
+    「3 件だけ見つけて、そこで打ち切った」状態を作って測る。
+    """
+    path = tmp_path / "打ち切り.txt"
+    fileio.write_text_file(path, "もとの内容\n", "cp932", "\n")
+    editor = window.open_path(path)
+    edit_text(editor, "一行目\n二行目\n三行目\n")
+
+    cut_off = fileio.SuspiciousText(
+        fileio.SUSPICIOUS_CONTROL,
+        [(0, "一"), (4, "二"), (8, "三")],
+        True,
+    )
+    monkeypatch.setattr(
+        "editor_app.file_commands.find_suspicious_text",
+        lambda _text, _encoding: cut_off,
+    )
+
+    assert window.save_editor(editor) is False
+
+    _title, text = answered[0]
+    # 並べた 3 件で spots は尽きている（理由 1 は成り立たない）。
+    assert "それらしい箇所が 3 個以上あります" in text
+    assert text.count(" 行目: ") == 3
+    assert "　　…" in text

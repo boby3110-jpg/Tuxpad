@@ -371,13 +371,36 @@ class SearchPanel(QWidget):
         """現在指しているマッチ（無ければ None）。
 
         まだ Enter 等でナビゲートしていなければ、最初のマッチを指している
-        ものとして扱う（「置換」ボタンをいきなり押しても最初の 1 件が
-        対象になるように）。
+        ものとして扱う（ハイライトで「次はここ」と光らせるため）。
+        **置換の対象を決めるときは** :meth:`has_current_match` で、実際に
+        指しているかを先に確かめること。
         """
         if not self._matches:
             return None
         index = self._current_match_index if self._current_match_index >= 0 else 0
         return self._matches[index]
+
+    def has_current_match(self) -> bool:
+        """Enter 等で、実際にどれか 1 件を指している（表示した）か。
+
+        :meth:`current_match` は、まだ何も指していなくても「1 件目」を
+        返す。「置換」はこちらで見分け、まだ何も見せていなければ置換せずに
+        1 件目を見せるだけにする（引き継ぎ ⑲ の 1。見えていない所を
+        いきなり書き換えないため）。
+        """
+        return 0 <= self._current_match_index < len(self._matches)
+
+    def select_match(self, index: int) -> None:
+        """``index`` 番目のマッチを指し、そこへ移る（:attr:`match_activated`）。
+
+        「置換」で 1 件置換したあと、次の対象を指して表示もそこへ移すのに
+        使う（引き継ぎ ⑲ の 1）。範囲外なら何もしない。
+        """
+        if not (0 <= index < len(self._matches)):
+            return
+        self._current_match_index = index
+        self._update_count_label()
+        self.match_activated.emit(self._matches[index])
 
     def set_matches(
         self, matches: list[SearchMatch], *, query: str | None = None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -385,15 +385,19 @@ class EditorWidget(QPlainTextEdit):
     #: 変わったときに発火する
     display_state_changed = Signal()
 
-    def __init__(
-        self,
-        parent=None,
-        *,
-        path: Path | None = None,
-        untitled_name: str = "",
-        encoding: str = DEFAULT_ENCODING,
-        newline: str = DEFAULT_NEWLINE,
-    ) -> None:
+    def __init__(self, parent=None, *, untitled_name: str = "") -> None:
+        """空の文書としてタブを作る。
+
+        **パスと文字コードはここでは受け取らない**（`path=` / `encoding=` /
+        `newline=` は 94 回目に削除した）。この 3 つは
+        :attr:`path` / :attr:`encoding` のセッターと :attr:`newline` へ
+        **代入して入れること**。セッターには「指す先が変わったら控えの印と
+        見分け札を捨てる」「変わったら `display_state_changed` を出す」という
+        後始末が付いているが、コンストラクタは裏の変数へ直に入れるので
+        **その後始末がどれも走らない**。同じ状態を作る道が 2 つあって
+        片方だけ後始末を飛ばす、という形を残さないために引数ごと無くした
+        （`tests/test_editor_construction.py` が見張っている）。
+        """
         super().__init__(parent)
         # 「指定文字数で折り返す」を自前で組むための文書レイアウト
         # (:class:`_EditorDocumentLayout`) を挿した文書に差し替える。
@@ -405,9 +409,9 @@ class EditorWidget(QPlainTextEdit):
         document.setDocumentLayout(self._document_layout)
         self.setDocument(document)
 
-        self._path = Path(path) if path is not None else None
+        self._path: Path | None = None
         self._untitled_name = untitled_name
-        self._encoding = encoding
+        self._encoding = DEFAULT_ENCODING
         #: 文字コードの判定が拮抗したときの「もう一方の候補」。
         #: :attr:`encoding_alternatives` を参照。
         self._encoding_alternatives: tuple[str, ...] = ()
@@ -415,7 +419,7 @@ class EditorWidget(QPlainTextEdit):
         self._disk_signature: tuple[int, int] | None = None
         #: 上書きされる前の姿を既に控えたファイル。:attr:`backed_up_path` 参照。
         self._backed_up_path: Path | None = None
-        self.newline = newline
+        self.newline = DEFAULT_NEWLINE
         self._wrap_mode = DEFAULT_WRAP_MODE
         self._wrap_column = DEFAULT_WRAP_COLUMN
         self._font_family = DEFAULT_FONT_FAMILY
@@ -511,10 +515,39 @@ class EditorWidget(QPlainTextEdit):
         if mode not in (WRAP_NONE, WRAP_WINDOW, WRAP_FIXED):
             raise ValueError(f"unknown wrap mode: {mode!r}")
 
+        layout_before = self._wrap_layout_key()
         self._wrap_mode = mode
         if column is not None:
             self._wrap_column = column
+        self._apply_wrap_layout()
 
+        # **折り返しを組み替えたら、カーソル（打てる所）が見える所まで送る。**
+        # 「折り返さない」⇔「ウィンドウ幅」の切り替えは ``QPlainTextEdit`` の
+        # ``setLineWrapMode`` が自分でそうしている。「指定文字数」へ入る・
+        # 出る・文字数を変える切り替えは折り返しを自前のレイアウトが組むので、
+        # それが起きず、行の高さが変わったぶんカーソルが画面の外へ押し
+        # 出されたままになっていた（引き継ぎ⑱ 3 晩目）。組み替えが起きない
+        # とき（同じモード・同じ文字数をもう一度設定しただけ）は動かさない。
+        if self._wrap_layout_key() != layout_before:
+            self.ensureCursorVisible()
+            # **表示の更新が終わったあとにもう一度送る**（2026-11-27）。
+            # 折り返しをやめると横スクロールバーが新しく出て、その分だけ
+            # 表示領域が下から縮む。上の 1 回目はスクロールバーが出る前の
+            # 大きさで計算するので、カーソルの行が**一番下でスクロールバーに
+            # 半分隠れた**まま止まることがあった（ダークテーマはスクロール
+            # バーが太いので実際に起きた。全件テストでテーマのテストの後に
+            # 流すと赤くなって分かった）。``self`` を相手に渡しておけば、
+            # 発火までにタブが閉じられても呼ばれない。
+            QTimer.singleShot(0, self, self.ensureCursorVisible)
+
+    def _wrap_layout_key(self) -> tuple[str, int | None]:
+        """折り返しの組み方を決める値。文字数は「指定文字数」のときだけ効く。"""
+        column = self._wrap_column if self._wrap_mode == WRAP_FIXED else None
+        return self._wrap_mode, column
+
+    def _apply_wrap_layout(self) -> None:
+        """今の折り返しモード・文字数を、ウィジェットと文書レイアウトへ反映する。"""
+        mode = self._wrap_mode
         if mode == WRAP_NONE:
             self._document_layout.set_fixed_columns(0)
             self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -641,6 +674,7 @@ class EditorWidget(QPlainTextEdit):
         if size < 1:
             size = DEFAULT_FONT_SIZE
 
+        font_changed = (family, size) != (self._font_family, self._font_size)
         self._font_family = family
         self._font_size = size
 
@@ -654,6 +688,17 @@ class EditorWidget(QPlainTextEdit):
         self.setTabStopDistance(
             TAB_STOP_SPACES * self.fontMetrics().horizontalAdvance(" ")
         )
+
+        # **フォントを変えたら、カーソル（打てる所）が見える所まで送る**
+        # （引き継ぎ ⑲ の 3）。Qt は文字の大きさを変えても「画面のいちばん
+        # 上の行」を保つので、画面の下の方にカーソルがあると、拡大した
+        # ぶん画面の外へ押し出されていた。折り返しの切り替え
+        # (:meth:`set_wrap_mode`) と同じく、表示の更新（スクロールバーの
+        # 出入り）が終わったあとにもう一度送る。同じフォントをもう一度
+        # 設定しただけなら動かさない。
+        if font_changed:
+            self.ensureCursorVisible()
+            QTimer.singleShot(0, self, self.ensureCursorVisible)
 
     # ------------------------------------------------------------------
     # エディタの配色（実機フィードバックにより追加）

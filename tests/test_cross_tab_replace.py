@@ -66,6 +66,7 @@ def test_replace_current_match_replaces_selected_result(window: MainWindow) -> N
     window.search_panel._input.setPlainText("hello")
     window.search_panel._replace_input.setPlainText("hi")
 
+    window._replace_current_match()  # 1 回目は 1 件目を見せるだけ（⑲ の 1）
     window._replace_current_match()
 
     assert window.current_editor().toPlainText() == "hi hello\n"
@@ -77,6 +78,7 @@ def test_replace_current_match_refreshes_result_count(window: MainWindow) -> Non
     window.search_panel._input.setPlainText("aaa")
     window.search_panel._replace_input.setPlainText("bbb")
 
+    window._replace_current_match()  # 1 回目は 1 件目を見せるだけ（⑲ の 1）
     window._replace_current_match()
 
     assert window.search_panel._count_label.text() == "見つかりません"

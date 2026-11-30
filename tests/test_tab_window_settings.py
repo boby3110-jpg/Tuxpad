@@ -12,6 +12,19 @@
 ``_apply_window_settings()`` の 1 か所に集約してあるので、そこを通ることを
 ここで固定しておく。**ウィンドウ単位の表示設定を増やしたら、この
 テストにも 1 項目足すこと。**
+
+※ 2026-11-10（95 回目）に、**`_apply_window_settings()` が適用している
+5 項目のうち「ホイールのスクロール量」だけがここに無い**ことが分かったので
+足した（下の `_configure` / `_assert_configured`）。**実測では、その行を
+消してもこのファイルの 4 件は全部緑のまま**で、捕まえていたのは
+`test_editor_wheel_scroll.py` の 2 件だった——つまり**穴は開いていなかったが、
+「表示設定が全て効く」というこのファイルの約束だけが嘘になっていた**。
+
+なお、ホイールのスクロール量は**アプリ全体で共有する**設定
+（`view_settings.set_wheel_scroll_lines` の docstring 参照）なので、
+**D&D で移ってきたタブについては、この 1 項目だけは移動先の設定を
+引き継ぐことの証明にならない**（どちらのウィンドウでも同じ値になる）。
+残る 4 項目はウィンドウごとに独立しているので、そちらで見ている。
 """
 
 from __future__ import annotations
@@ -28,6 +41,11 @@ def _configure(window: MainWindow) -> None:
     window.set_font_settings("Courier", 19)
     window.set_editor_colors(QColor("white"), QColor("black"))
     window.set_show_line_breaks(True)
+    # ホイールのスクロール量は**アプリ全体で共有する**設定だが、
+    # `_apply_window_settings()` が新しいタブへ適用している 5 項目の 1 つ
+    # なので、ここでも一緒に変えて下の `_assert_configured` で見る
+    # （95 回目に足した。経緯は上の docstring の「※」）。
+    window.set_wheel_scroll_lines(7)
 
 
 def _assert_configured(editor) -> None:
@@ -37,6 +55,7 @@ def _assert_configured(editor) -> None:
     assert editor.font_size() == 19
     assert editor.editor_colors() == (QColor("white"), QColor("black"))
     assert editor.show_line_breaks() is True
+    assert editor.wheel_scroll_lines() == 7
 
 
 def test_new_tab_inherits_all_window_settings(window: MainWindow) -> None:

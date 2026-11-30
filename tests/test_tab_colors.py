@@ -225,6 +225,34 @@ def test_text_color_follows_palette_by_default(bar):
     assert bar.tab_text_color(selected=False) == palette.buttonText().color()
 
 
+def test_the_two_default_text_colors_come_from_two_different_palette_roles(bar):
+    """選択側は ``windowText``、非選択側は ``buttonText`` から取ること。
+
+    すぐ上の :func:`test_text_color_follows_palette_by_default` が同じ 2 行を
+    見ているが、**この環境では 2 つの役が同じ色**（どちらも ``#000000``。
+    89 回目に実測）なので、**役を入れ違えても気づけない**。実際に
+    ``palette.windowText().color() if selected else palette.buttonText().color()``
+    の cond を True/False に固定すると、**どちらでも 2316 件が緑のまま**
+    通り抜けた。テーマ側のテスト ``test_tab_bar_text_colors_follow_the_theme``
+    も捕まえられない——同梱テーマは light も dark も
+    ``window_text`` と ``button_text`` に**同じ値**を入れているため。
+
+    それでも入れ違いは実害になる。``theme.py`` 冒頭にあるとおり、実機
+    （KDE Plasma）ではプラットフォームテーマがアプリのパレットを上書きする
+    ことがあり、そこでは 2 つの役が別の色になりうる。入れ違えると
+    **非アクティブなタブの文字色が選択側のもの**になり、配色次第で
+    背景に沈む。そこで**わざと別の色を入れたパレット**で縛る。
+    """
+    palette = QPalette(bar.palette())
+    palette.setColor(QPalette.ColorRole.WindowText, QColor("#112233"))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#445566"))
+    bar.setPalette(palette)
+
+    assert bar.tab_colors() == (None, None), "カスタム色を設定していない状態で見ること"
+    assert bar.tab_text_color(selected=True) == QColor("#112233")
+    assert bar.tab_text_color(selected=False) == QColor("#445566")
+
+
 def test_dark_custom_color_gets_white_text(bar):
     bar.set_tab_colors(QColor("#102030"), QColor("#203040"))
 
