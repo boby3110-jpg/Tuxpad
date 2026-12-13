@@ -30,6 +30,7 @@ OS_RELEASES = {
     "arch": "ID=arch\n",
     "manjaro": 'ID=manjaro\nID_LIKE=arch\n',
     "opensuse": 'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n',
+    "opensuse-leap": 'ID="opensuse-leap"\nID_LIKE="suse opensuse"\n',
     "sles": 'ID="sles"\nID_LIKE="suse"\n',
     "weird": 'ID=plan9\nID_LIKE=inferno\n',
     "empty": "\n",
@@ -155,11 +156,13 @@ class TestPackagePlan:
 
     def test_verified_names_status_is_honest(self, os_release):
         """実機で裏取りできた族だけ verified=yes。未確認は正直に no を出す。"""
-        # debian(apt CI)・fedora(F44実機)・arch(EndeavourOS実機) は確認済み
-        for name in ("ubuntu", "fedora", "arch"):
+        # debian(apt CI)・fedora(F44実機)・arch(EndeavourOS実機)・
+        # opensuse-tumbleweed(実機、2026-12) は確認済み
+        for name in ("ubuntu", "fedora", "arch", "opensuse"):
             assert plan_for(os_release(name))["pkg_names_verified"] == "yes", name
-        # opensuse は命名規則ベース（実機の verified フラグは no）
-        assert plan_for(os_release("opensuse"))["pkg_names_verified"] == "no"
+        # 同じ suse 族でも、確かめていない Leap・SLES は no のまま
+        for name in ("opensuse-leap", "sles"):
+            assert plan_for(os_release(name))["pkg_names_verified"] == "no", name
 
 
 class TestPrintPlanIsSideEffectFree:

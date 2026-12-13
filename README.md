@@ -76,7 +76,7 @@ git clone <このリポジトリ> tuxpad && cd tuxpad
 | Debian / Ubuntu (apt) | `python3-pyside6.qtcore` `.qtgui` `.qtwidgets` `.qtnetwork` | `python3-charset-normalizer` | `libegl1` `libgl1` `libxkbcommon0` `libdbus-1-3` `libfontconfig1` `libxcb-cursor0` | ✅ Debian 13 |
 | Fedora / RHEL 系 (dnf) | `python3-pyside6` | `python3-charset-normalizer` | `mesa-libEGL` `libglvnd-glx` `libxkbcommon` `dbus-libs` `fontconfig` `xcb-util-cursor` | ✅ Fedora 44（IME まで） |
 | Arch 系 (pacman) | `pyside6` | `python-charset-normalizer` | `libxkbcommon` `xcb-util-cursor` `fontconfig` | ✅ EndeavourOS |
-| openSUSE (zypper) | `python313-pyside6`（Python のバージョンに追従） | `python313-charset-normalizer` | `libgthread-2_0-0` `libxkbcommon0` `libxcb-cursor0` `fontconfig` | ⚠ 開発機で常用（`install.sh` 自体は未実行） |
+| openSUSE (zypper) | `python313-pyside6`（Python のバージョンに追従） | `python313-charset-normalizer` | `libgthread-2_0-0` `libxkbcommon0` `libxcb-cursor0` `fontconfig` | ✅ openSUSE Tumbleweed（IME まで） |
 
 `--dev` を付けたときは、上記に加えてテスト用のパッケージも入ります
 （Debian/Ubuntu のみ `python3-pyside6.qttest`。他のディストロは PySide6 が
@@ -90,11 +90,11 @@ Ubuntu 25.04 以降**にしかありません。**Ubuntu 24.04 (noble) には
 `python3-pyside6.*` は無く**、PySide2 (Qt5) しか入っていません。24.04 で使う場合は
 新しいリリースへ上げるか、`--allow-pip-pyside6`（IME 不可）を選ぶことになります。
 
-apt / dnf / pacman の 3 系統は、実機で `./install.sh` を流して確認済みです
-（2026-08）。Fedora 44 は日本語入力 (IME) まで、Debian 13 / EndeavourOS (Arch) は
-導入とシステム版 PySide6 の動作までを見ています。**openSUSE (zypper) だけは
-`install.sh` 自体を流した確認が未了**で（開発機で常用してはいます）、導入時に
-「パッケージ名の確認が未了です」という注意書きが出ます。
+apt / dnf / pacman / zypper の 4 系統とも、実機で `./install.sh` を流して確認済みです
+（apt・dnf・pacman は 2026-08、zypper は 2026-12）。Fedora 44 と openSUSE Tumbleweed は
+日本語入力 (IME) まで、Debian 13 / EndeavourOS (Arch) は導入とシステム版 PySide6 の
+動作までを見ています。openSUSE で確かめたのは Tumbleweed だけなので、Leap や
+SLES では導入時に「パッケージ名の確認が未了です」という注意書きが出ます。
 
 ここに無いディストロでも、`install.sh` は存在しないパッケージを自動で読み飛ばし、
 最後に PySide6 が実際に import できるかを確認してから先へ進みます。

@@ -146,8 +146,10 @@ DEV_PKGS=()
 #                加えて CI/クラウド(Ubuntu 24.04)で apt により実在を確認している
 #   fedora   … Fedora 44 実機で導入・PySide6動作・IME まで確認済み(2026-08)
 #   arch     … EndeavourOS(Arch) 実機で導入・PySide6動作まで確認済み(2026-08)
-#   suse     … 命名規則ベース。開発機(openSUSE)で実運用しているが、install.sh
-#                そのものを流した確認は未了なので "no" のまま（警告を出す）
+#   suse     … openSUSE Tumbleweed 実機で install.sh を流し、導入・起動・IME
+#                (Fcitx5+Mozc) まで確認済み(2026-12)。確かめたのは Tumbleweed
+#                だけなので、Leap・SLES など同じ族の他のものは "no" のまま
+#                （警告を出す）
 PKG_NAMES_VERIFIED="no"
 
 case "$FAMILY" in
@@ -196,6 +198,9 @@ case "$FAMILY" in
     PYSIDE_PKGS=("$(python_tag)-pyside6")
     EXTRA_PKGS=("$(python_tag)-charset-normalizer")
     RUNTIME_PKGS=(libgthread-2_0-0 libxkbcommon0 libxcb-cursor0 fontconfig)
+    if [ "$DISTRO_ID" = "opensuse-tumbleweed" ]; then
+      PKG_NAMES_VERIFIED="yes"   # openSUSE Tumbleweed 実機で検証済み(2026-12)
+    fi
     ;;
 esac
 
